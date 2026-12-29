@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { PRODUCTS } from "./chapters";
 import { setSiteState } from "./store";
 
@@ -32,7 +33,7 @@ export type ProductModel = {
   /** Normalized pivot: centered on x/z, standing on y = 0, PRODUCT_HEIGHT × scale tall. */
   object: THREE.Group;
   /** Materials owned by this instance (cloned), used to fade it in and out. */
-  materials: THREE.MeshPhysicalMaterial[];
+  materials: THREE.MeshStandardMaterial[];
   /** Footprint radius, for the contact shadow. */
   radius: number;
   /** True when the GLB was empty and the photo was wrapped on the shared bucket. */
@@ -138,37 +139,34 @@ async function wrapPhoto(image: HTMLImageElement): Promise<THREE.CanvasTexture> 
  * of a real paint bucket on top of it: white lid with rims, side ears and a
  * metal handle with a plastic grip, folded down the back of the bucket.
  * Built around a wall of top radius `r` whose top edge is at y = `top`.
+ * All parts are merged into two meshes (plastic, metal) that share one shader.
  */
 function buildBucketTop(r: number, top: number): THREE.Group {
-  const group = new THREE.Group();
-  const plastic = new THREE.MeshPhysicalMaterial({
-    color: 0xf4f4f2,
-    roughness: 0.38,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.25,
-  });
-  const plasticShade = new THREE.MeshPhysicalMaterial({ color: 0xe6e6e3, roughness: 0.45, clearcoat: 0.2 });
-  const metal = new THREE.MeshPhysicalMaterial({ color: 0xc9ccd0, metalness: 1, roughness: 0.28 });
-  const grip = new THREE.MeshPhysicalMaterial({ color: 0xf0f0ee, roughness: 0.4, clearcoat: 0.3 });
+  const parts = new THREE.Group();
+  // Only their colors are used: they become vertex colors when the parts are merged.
+  const plastic = new THREE.MeshBasicMaterial({ color: 0xf4f4f2 });
+  const plasticShade = new THREE.MeshBasicMaterial({ color: 0xe6e6e3 });
+  const metal = new THREE.MeshBasicMaterial({ color: 0xc9ccd0 });
+  const grip = new THREE.MeshBasicMaterial({ color: 0xf0f0ee });
 
   const h = r * 0.2; // lid height
   const add = (mesh: THREE.Mesh) => {
-    group.add(mesh);
+    parts.add(mesh);
     return mesh;
   };
 
   // Lid skirt hugging the top of the wall, then the lid body and its top.
-  add(new THREE.Mesh(new THREE.CylinderGeometry(r * 1.035, r * 1.03, h * 0.75, 128, 1, true), plastic)).position.y =
+  add(new THREE.Mesh(new THREE.CylinderGeometry(r * 1.035, r * 1.03, h * 0.75, 72, 1, true), plastic)).position.y =
     top - h * 0.25;
-  add(new THREE.Mesh(new THREE.TorusGeometry(r * 1.03, h * 0.12, 16, 128), plastic)).position.y = top - h * 0.62;
-  add(new THREE.Mesh(new THREE.TorusGeometry(r * 1.0, h * 0.16, 20, 128), plastic)).position.y = top + h * 0.12;
-  const deck = add(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.97, r * 0.97, h * 0.18, 128), plasticShade));
+  add(new THREE.Mesh(new THREE.TorusGeometry(r * 1.03, h * 0.12, 10, 72), plastic)).position.y = top - h * 0.62;
+  add(new THREE.Mesh(new THREE.TorusGeometry(r * 1.0, h * 0.16, 12, 72), plastic)).position.y = top + h * 0.12;
+  const deck = add(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.97, r * 0.97, h * 0.18, 72), plasticShade));
   deck.position.y = top + h * 0.05;
   // Raised inner ring and center panel, like the stacking rings of a real lid.
-  add(new THREE.Mesh(new THREE.TorusGeometry(r * 0.82, h * 0.07, 12, 128), plastic)).position.y = top + h * 0.16;
-  add(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.78, r * 0.8, h * 0.12, 128), plastic)).position.y =
+  add(new THREE.Mesh(new THREE.TorusGeometry(r * 0.82, h * 0.07, 8, 72), plastic)).position.y = top + h * 0.16;
+  add(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.78, r * 0.8, h * 0.12, 72), plastic)).position.y =
     top + h * 0.17;
-  group.children.forEach((child) => {
+  parts.children.forEach((child) => {
     if ((child as THREE.Mesh).geometry instanceof THREE.TorusGeometry) child.rotation.x = Math.PI / 2;
   });
 
@@ -192,11 +190,28 @@ function buildBucketTop(r: number, top: number): THREE.Group {
       return new THREE.Vector3(Math.cos(t) * radius, earY - drop, -Math.sin(t) * radius);
     }),
   );
-  add(new THREE.Mesh(new THREE.TubeGeometry(curve, 96, wire, 10), metal));
+  add(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, wire, 6), metal));
   // Plastic grip in the middle of the handle.
   const gripCurve = new THREE.CatmullRomCurve3(curve.getPoints(48).slice(17, 32));
-  add(new THREE.Mesh(new THREE.TubeGeometry(gripCurve, 32, wire * 3, 16), grip));
+  add(new THREE.Mesh(new THREE.TubeGeometry(gripCurve, 20, wire * 3, 10), grip));
 
+  const group = new THREE.Group();
+  const merge = (keep: (material: THREE.Material) => boolean, material: THREE.MeshStandardMaterial) => {
+    const geometries = (parts.children as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>[])
+      .filter((mesh) => keep(mesh.material))
+      .map((mesh) => {
+        mesh.updateMatrix();
+        const geometry = mesh.geometry.applyMatrix4(mesh.matrix);
+        const { r: red, g: green, b: blue } = mesh.material.color;
+        const count = geometry.getAttribute("position").count;
+        const colors = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) colors.set([red, green, blue], i * 3);
+        return geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+      });
+    group.add(new THREE.Mesh(mergeGeometries(geometries), material));
+  };
+  merge((m) => m !== metal, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34 }));
+  merge((m) => m === metal, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 1 }));
   return group;
 }
 
@@ -225,18 +240,22 @@ function normalize(root: THREE.Object3D, scale: number): { pivot: THREE.Group; r
 }
 
 /** Clones every material of a model so each product can fade on its own. */
-function ownMaterials(root: THREE.Object3D): THREE.MeshPhysicalMaterial[] {
-  const materials: THREE.MeshPhysicalMaterial[] = [];
+function ownMaterials(root: THREE.Object3D): THREE.MeshStandardMaterial[] {
+  const materials: THREE.MeshStandardMaterial[] = [];
   root.traverse((child) => {
     const mesh = child as THREE.Mesh;
     if (!mesh.isMesh) return;
-    mesh.castShadow = true;
+    // The thin wire handle is not worth a shadow pass.
+    const isMetal = !Array.isArray(mesh.material) && (mesh.material as THREE.MeshStandardMaterial).metalness > 0.5;
+    mesh.castShadow = !isMetal;
     mesh.receiveShadow = false;
     const source = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const cloned = source.map((material) => {
-      const copy = material.clone() as THREE.MeshPhysicalMaterial;
-      // The buckets are closed: front faces only avoid the inner walls z-fighting when faded.
-      copy.side = THREE.FrontSide;
+      // The exports ask for the "physical" shader without using its extras: the standard
+      // one looks the same and is much cheaper to compile and draw. The buckets are closed,
+      // so front faces are enough.
+      const { map, color, roughness, metalness, vertexColors } = material as THREE.MeshStandardMaterial;
+      const copy = new THREE.MeshStandardMaterial({ map, color, roughness, metalness, vertexColors, side: THREE.FrontSide });
       materials.push(copy);
       return copy;
     });
@@ -250,11 +269,19 @@ function ownMaterials(root: THREE.Object3D): THREE.MeshPhysicalMaterial[] {
 /* ------------------------------------------------------------------ */
 
 /** GLB with real geometry whose bucket mesh carries photo labels for the empty exports. */
-const TEMPLATE_MODEL = "/3d-products/PLAFONYA.glb";
+const TEMPLATE_MODEL = "/3d-products/web/PLAFONYA.glb";
+
+/**
+ * Light copies of the original exports (2048 px WebP labels instead of 5000 px JPEG, and
+ * the two empty exports baked from their photo). The database keeps the original paths.
+ */
+const WEB_MODELS = new Set(["FIXONE", "IROCRYL", "IROFACADE", "IROVELLA", "PLAFONYA"].map((n) => `/3d-products/${n}.glb`));
+const webModel = (url: string) => (WEB_MODELS.has(url) ? url.replace("/3d-products/", "/3d-products/web/") : url);
 const sceneCache = new Map<string, Promise<THREE.Object3D | null>>();
 
 /** Loads a GLB once per page life; resolves to null when the file is missing or empty. */
-function loadScene(url: string): Promise<THREE.Object3D | null> {
+function loadScene(original: string): Promise<THREE.Object3D | null> {
+  const url = webModel(original);
   let pending = sceneCache.get(url);
   if (!pending) {
     pending = new GLTFLoader()

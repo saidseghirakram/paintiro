@@ -7,8 +7,9 @@ import { useRouter } from "next/navigation";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { SplitText } from "gsap/SplitText";
-import type { ProductCard, ProductDetail } from "@/lib/catalog";
-import { SWATCHES, type Swatch } from "@/lib/colors";
+import type { ProductCard, ProductDetail } from "@/lib/catalog-types";
+import type { Swatch } from "@/lib/colors-data";
+import { useSwatches } from "@/lib/swatches-context";
 import type { Locale } from "@/lib/content";
 import type { CatalogContent } from "@/lib/content-catalog";
 import type { SectionsContent } from "@/lib/content-sections";
@@ -53,8 +54,9 @@ export default function ProductDetailView({ locale, product, related, solutions,
   const router = useRouter();
   const reducedMotion = useReducedMotion();
 
+  const live = useSwatches();
   const swatches = product.colors
-    .map((code) => SWATCHES.find((s) => s.code === code))
+    .map((code) => live.find((s) => s.code === code))
     .filter((s): s is Swatch => Boolean(s));
   const [swatch, setSwatch] = useState<Swatch>(swatches[0] ?? TRANSPARENT_SWATCH);
   const [size, setSize] = useState(product.sizes.at(-1) ?? "");

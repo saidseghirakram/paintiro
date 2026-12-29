@@ -4,6 +4,7 @@
  */
 import { useSyncExternalStore } from "react";
 import type Lenis from "lenis";
+import { whenSectionsReady } from "./section-gate";
 
 type SiteState = {
   /** Fraction (0..1) of hero assets loaded, reported by useProductModels. */
@@ -28,7 +29,7 @@ export function setSiteState(partial: Partial<SiteState>): void {
   listeners.forEach((listener) => listener());
 }
 
-function subscribe(listener: () => void): () => void {
+export function subscribeSiteState(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
@@ -38,7 +39,7 @@ const serverState: SiteState = { loadProgress: 0, introDone: false, revealing: f
 /** React hook: select a slice of the site state. */
 export function useSiteState<T>(selector: (s: SiteState) => T): T {
   return useSyncExternalStore(
-    subscribe,
+    subscribeSiteState,
     () => selector(state),
     () => selector(serverState),
   );
@@ -46,10 +47,14 @@ export function useSiteState<T>(selector: (s: SiteState) => T): T {
 
 /** Smooth-scrolls to a selector (#solutions...) with Lenis, or natively as a fallback. */
 export function scrollToTarget(target: string): void {
-  const { lenis } = state;
-  if (lenis) {
-    lenis.scrollTo(target, { duration: 1.6, easing: (t) => 1 - Math.pow(1 - t, 4) });
-    return;
-  }
-  document.querySelector(target)?.scrollIntoView({ behavior: "auto", block: "start" });
+  // Sections must have their final heights, or the scroll would stop at the wrong place.
+  whenSectionsReady(() => {
+    const { lenis } = state;
+    if (lenis) {
+      lenis.resize();
+      lenis.scrollTo(target, { duration: 1.6, easing: (t) => 1 - Math.pow(1 - t, 4) });
+      return;
+    }
+    document.querySelector(target)?.scrollIntoView({ behavior: "auto", block: "start" });
+  });
 }

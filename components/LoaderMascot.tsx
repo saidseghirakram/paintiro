@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useImperativeHandle, useRef, type Ref } from "react";
+import { useEffect, useImperativeHandle, useRef, type Ref, type RefObject } from "react";
 import { gsap } from "gsap";
 import * as THREE from "three";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
-import { loadMascot, MASCOT_BODY_WIDTH, type Mascot } from "@/lib/mascot";
+import { loadMascot, type Mascot } from "@/lib/mascot";
+import { loadStudioEnvironment } from "@/lib/studioEnvironment";
 
 export type LoaderMascotHandle = {
-  /** Displayed loading progress (0..1): where the mascot has painted up to. */
+  /** Displayed loading progress (0..1): how many letters may be painted. */
   setProgress: (progress: number) => void;
   /** The curtain is leaving: the mascot launches upward with it. */
   leave: () => void;
@@ -15,350 +15,356 @@ export type LoaderMascotHandle = {
 
 type LoaderMascotProps = {
   reducedMotion: boolean;
+  /** The wordmark: its [data-letter] children are the platforms, [data-baseline] their baseline. */
+  wordRef: RefObject<HTMLElement | null>;
+  /** Rogi landed on (or flew over) this letter. */
+  onPaint: (index: number) => void;
   ref?: Ref<LoaderMascotHandle>;
 };
 
-/** On the red loader the mascot wears its original colors: black body, white "P". */
-const LOADER_MASCOT_COLOR = "#161616";
-/** Hops per second. */
-const HOP_RATE = 1.7;
-/** Hop height, in mascot body widths. */
-const HOP_HEIGHT = 0.9;
-/** A flip is queued every time the progress passes one of these. */
-const FLIP_AT = [0.25, 0.5, 0.75];
-const DROPS = 42;
+/** Model height in scene units; its size on screen is set in pixels below. */
+const HEIGHT = 1.35;
+const FOV = 20;
+const DISTANCE = 12;
+const DROPS = 48;
+const RED = 0xe8372c;
 
 const clamp01 = (v: number) => Math.min(1, Math.max(0, v));
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
+type Move = {
+  kind: "drop" | "hop" | "idle" | "finale" | "cheer";
+  from: number;
+  to: number;
+  start: number;
+  duration: number;
+  /** Height of the jump, in mascot heights. */
+  height: number;
+  /** Full turns in the air: negative = front flip, positive = backflip. */
+  flips: number;
+  /** Full turns around himself. */
+  twirl: number;
+  wave: boolean;
+};
+
 /**
- * Splash screen star: the mascot hops along a line and paints it white behind it,
- * the painted stroke being the real loading progress. Each landing squashes it and
- * splashes paint drops; it flips at every quarter, celebrates at 100% and launches
- * upward when the red curtain leaves.
+ * Splash screen star: Rogi jumps from letter to letter of the wordmark and paints each one
+ * he lands on, in step with the real loading progress. He flips on the way, waves or twirls
+ * while he has to wait, and ends on a big backflip before leaving with the curtain.
  */
-export default function LoaderMascot({ reducedMotion, ref }: LoaderMascotProps) {
+export default function LoaderMascot({ reducedMotion, wordRef, onPaint, ref }: LoaderMascotProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const control = useRef({ progress: 0, leaveAt: -1, leaving: false });
+  const control = useRef({ progress: 0, leaving: false, running: false });
+  const paint = useRef(onPaint);
+  useEffect(() => {
+    paint.current = onPaint;
+  }, [onPaint]);
 
   useImperativeHandle(
     ref,
     () => ({
       setProgress(progress: number) {
         control.current.progress = clamp01(progress);
+        // Without WebGL or motion the letters simply follow the progress.
+        if (!control.current.running) {
+          const count = wordRef.current?.querySelectorAll("[data-letter]").length ?? 0;
+          const last = Math.floor(progress * count + 0.001) - 1;
+          if (last >= 0) paint.current(last);
+        }
       },
       leave() {
         control.current.leaving = true;
       },
     }),
-    [],
+    [wordRef],
   );
 
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    const word = wordRef.current;
+    if (!canvas || !word || reducedMotion) return;
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
     } catch {
-      return; // No WebGL: the classic loader (text + bar) still works.
+      return; // No WebGL: the wordmark alone still shows the progress.
     }
+    const shared = control.current;
+    shared.running = true;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.setClearColor(0x000000, 0);
+    renderer.debug.checkShaderErrors = process.env.NODE_ENV !== "production";
 
     const scene = new THREE.Scene();
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environment = environment;
-    const key = new THREE.DirectionalLight(0xffffff, 1.6);
-    key.position.set(2, 4, 5);
-    scene.add(key);
+    scene.environmentIntensity = 0.75;
+    const key = new THREE.DirectionalLight(0xffffff, 2.3);
+    key.position.set(-3, 6, 5);
+    const rim = new THREE.DirectionalLight(0xffffff, 1);
+    rim.position.set(4, 3, -4);
+    scene.add(key, rim);
 
-    const camera = new THREE.PerspectiveCamera(30, 1, 0.1, 50);
-    camera.position.set(0, 0.35, 9);
-    camera.lookAt(0, 0.35, 0);
+    // Straight-on camera: at z = 0 one CSS pixel is always `perPixel` scene units.
+    const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 50);
+    camera.position.set(0, 0, DISTANCE);
+    let perPixel = 0.005;
+    /** Mascot height on screen, scene units. */
+    let size = 1;
+    /** Where he stands on each letter. */
+    let spots: { x: number; y: number }[] = [];
 
-    // Track: faint full line + the white painted stroke (the progress).
-    const unit = MASCOT_BODY_WIDTH;
-    const thickness = unit * 0.07;
-    const track = new THREE.Mesh(
-      new THREE.BoxGeometry(1, thickness, thickness),
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22 }),
-    );
-    const stroke = new THREE.Mesh(
-      new THREE.BoxGeometry(1, thickness * 1.6, thickness * 1.6),
-      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.25 }),
-    );
-    // The stroke grows from its left end.
-    stroke.geometry.translate(0.5, 0, 0);
-    scene.add(track, stroke);
+    const resize = () => {
+      const width = canvas.clientWidth;
+      const height = Math.max(1, canvas.clientHeight);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(width, height, false);
+      camera.aspect = width / height;
+      camera.updateProjectionMatrix();
+      perPixel = (2 * Math.tan(THREE.MathUtils.degToRad(FOV / 2)) * DISTANCE) / height;
+      size = Math.min(height * 0.3, width * 0.42, 290) * perPixel;
+
+      const box = canvas.getBoundingClientRect();
+      const letters = Array.from(word.querySelectorAll<HTMLElement>("[data-letter]"));
+      const baseline = word.querySelector("[data-baseline]")?.getBoundingClientRect().bottom ?? 0;
+      const style = getComputedStyle(word);
+      const pen = document.createElement("canvas").getContext("2d");
+      let capHeight = parseFloat(style.fontSize) * 0.63;
+      if (pen) {
+        pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        capHeight = pen.measureText("I").actualBoundingBoxAscent || capHeight;
+      }
+      const y = (height / 2 - (baseline - box.top - capHeight)) * perPixel;
+      spots = letters.map((letter) => {
+        const r = letter.getBoundingClientRect();
+        return { x: (r.left + r.width / 2 - box.left - width / 2) * perPixel, y };
+      });
+    };
+    resize();
+    // The brand font may arrive after the first measure.
+    void document.fonts?.ready.then(() => !disposed && resize());
 
     // Paint drops: a small pool of spheres recycled for every splash.
-    const dropGeometry = new THREE.SphereGeometry(unit * 0.045, 12, 8);
-    const dropMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.2 });
+    const dropGeometry = new THREE.SphereGeometry(1, 12, 8);
+    const dropMaterial = new THREE.MeshBasicMaterial({ color: RED });
     const drops = Array.from({ length: DROPS }, () => {
       const mesh = new THREE.Mesh(dropGeometry, dropMaterial);
       mesh.visible = false;
       scene.add(mesh);
-      return { mesh, velocity: new THREE.Vector3(), life: 0 };
+      return { mesh, velocity: new THREE.Vector3(), life: 0, radius: 0 };
     });
     let nextDrop = 0;
-    const splash = (x: number, count: number, power: number) => {
+    const splash = (x: number, y: number, count: number, power: number) => {
       for (let i = 0; i < count; i++) {
         const drop = drops[nextDrop++ % DROPS];
-        const angle = Math.PI * (0.15 + Math.random() * 0.7);
-        const speed = (1.4 + Math.random() * 1.6) * power * unit;
-        drop.velocity.set(Math.cos(angle) * speed, Math.sin(angle) * speed * 1.4, (Math.random() - 0.5) * speed);
-        drop.mesh.position.set(x + (Math.random() - 0.5) * unit * 0.6, 0, 0);
-        drop.mesh.scale.setScalar(0.6 + Math.random() * 0.9);
+        // Mostly sideways and up, like a boot in a puddle.
+        const angle = Math.PI * (Math.random() < 0.5 ? 0.12 + Math.random() * 0.25 : 0.63 + Math.random() * 0.25);
+        const speed = (1 + Math.random() * 1.4) * power * size;
+        drop.velocity.set(Math.cos(angle) * speed, Math.sin(angle) * speed * 1.7, (Math.random() - 0.3) * speed * 0.5);
+        drop.mesh.position.set(x + (Math.random() - 0.5) * size * 0.35, y, size * 0.15);
+        drop.radius = size * (0.012 + Math.random() * 0.026);
+        drop.mesh.scale.setScalar(drop.radius);
         drop.mesh.visible = true;
         drop.life = 1;
       }
     };
 
-    const state = {
-      width: 0,
-      height: 0,
-      trackLeft: -2,
-      trackWidth: 4,
-      mascot: null as Mascot | null,
-      bornAt: -1,
-      /** Position on the track and its velocity (critically damped spring: no snaps, no overshoot). */
-      x: 0,
-      vx: 0,
-      painted: 0,
-      /** Hop cycle: integer part = hop count, fraction = progress through the hop. */
-      phase: 0,
-      /** 0 = waiting, 1 = travelling; eased, so hop size and pace change smoothly. */
-      gait: 0,
-      /** Eased pose values (every visible value is smoothed: nothing jumps between frames). */
-      yaw: 0,
-      lean: 0,
-      armLeft: 0.15,
-      armRight: 0.15,
-      squash: 0,
-      squashVelocity: 0,
-      flipsDone: 0,
-      flipHop: -1,
-      /** Celebration: queued for the next landing, so it starts from the ground. */
-      celebrateHop: -1,
-      celebrateAt: -1,
-      landedAt: -1,
-      launchAt: -1,
-      lastTime: -1,
-      lastHop: 0,
-    };
-
     let disposed = false;
-    loadMascot(LOADER_MASCOT_COLOR)
-      .then(async (mascot) => {
-        if (disposed) {
-          mascot.dispose();
-          return;
-        }
-        // Compile its shaders before it appears, so the pop-in never hitches.
-        mascot.root.scale.setScalar(0);
-        scene.add(mascot.root);
+    let mascot: Mascot | null = null;
+    const environment = loadStudioEnvironment(renderer);
+    Promise.all([loadMascot({ height: HEIGHT }), environment])
+      .then(async ([loaded, texture]) => {
+        if (disposed) return loaded.dispose();
+        scene.environment = texture;
+        loaded.root.visible = false;
         try {
-          await renderer.compileAsync(scene, camera);
+          // Compile his shaders first, so the entrance never hitches.
+          await renderer.compileAsync(loaded.root, camera, scene);
         } catch {
           // Compiles on first draw instead.
         }
-        if (disposed) {
-          mascot.dispose();
-          return;
-        }
-        state.mascot = mascot;
+        if (disposed) return loaded.dispose();
+        scene.add(loaded.root);
+        mascot = loaded;
       })
       .catch(() => {
-        // No mascot: the painted stroke still shows the progress.
+        // No mascot: the letters go on with the progress.
+        shared.running = false;
       });
 
-    const resize = () => {
-      state.width = canvas.clientWidth;
-      state.height = canvas.clientHeight;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-      renderer.setSize(state.width, state.height, false);
-      camera.aspect = state.width / Math.max(1, state.height);
-      camera.updateProjectionMatrix();
-      // Track spans 46% of the screen width on desktop, 76% on phones.
-      const visibleWidth = 2 * Math.tan(THREE.MathUtils.degToRad(15)) * camera.position.z * camera.aspect;
-      state.trackWidth = visibleWidth * (state.width < 768 ? 0.76 : 0.46);
-      state.trackLeft = -state.trackWidth / 2;
-      track.scale.x = state.trackWidth;
-      track.position.set(0, -thickness / 2, 0);
-      stroke.position.set(state.trackLeft, -thickness * 0.8, 0);
-      if (!state.painted) state.x = state.trackLeft;
+    const state = {
+      last: -1,
+      /** Letter he stands on, letters painted so far. */
+      at: -1,
+      painted: -1,
+      idles: 0,
+      celebrated: false,
+      squash: 0,
+      squashVelocity: 0,
+      yaw: 0,
+      lean: 0,
+      armLeft: 1,
+      armRight: 1,
+      tuck: 0,
+      cap: 0,
+      lastY: 0,
+      launchAt: -1,
+    };
+    let move: Move | null = null;
+
+    const paintUpTo = (index: number) => {
+      while (state.painted < index) paint.current(++state.painted);
+    };
+
+    const nextMove = (time: number): Move => {
+      const end = spots.length - 1;
+      const base = { from: state.at, to: state.at, start: time, flips: 0, twirl: 0, wave: false };
+      if (state.at < 0) return { ...base, kind: "drop", from: 0, to: 0, duration: 0.42, height: 0 };
+
+      const loaded = shared.progress >= 0.999;
+      const target = loaded ? end : Math.min(end, Math.floor(shared.progress * spots.length));
+      if (target > state.at) {
+        // Two letters at a time at most, unless everything is loaded: then one long leap.
+        const to = loaded ? end : Math.min(target, state.at + 2);
+        const length = to - state.at;
+        const flip = length > 2 || Math.floor(to / 2.6) > Math.floor(state.at / 2.6);
+        return {
+          ...base,
+          kind: "hop",
+          to,
+          duration: 0.34 + 0.05 * length + (flip ? 0.08 : 0),
+          height: flip ? 0.85 : 0.42 + 0.08 * length,
+          flips: flip ? -1 : 0,
+        };
+      }
+      if (loaded && !state.celebrated) {
+        state.celebrated = true;
+        return { ...base, kind: "finale", duration: 0.62, height: 1.1, flips: 1 };
+      }
+      if (state.celebrated) return { ...base, kind: "cheer", duration: 0.3, height: 0.12 };
+      // Waiting for the next files: small bounces, with a wave or a twirl now and then.
+      const turn = state.idles++ % 4;
+      return {
+        ...base,
+        kind: "idle",
+        duration: turn === 2 ? 0.56 : 0.4,
+        height: turn === 2 ? 0.4 : 0.1,
+        twirl: turn === 2 ? 1 : 0,
+        wave: turn < 2,
+      };
+    };
+
+    const land = (done: Move) => {
+      const spot = spots[done.to];
+      state.at = done.to;
+      paintUpTo(done.to);
+      const power = { drop: 1, hop: 0.85, idle: 0, finale: 1.5, cheer: 0 }[done.kind];
+      state.squashVelocity += { drop: 6, hop: 4.6, idle: 1.4, finale: 7, cheer: 1.6 }[done.kind];
+      if (power) splash(spot.x, spot.y, done.kind === "finale" ? 26 : 9, power);
     };
 
     /** Frame-rate independent easing factor towards a target. */
     const ease = (rate: number, dt: number) => 1 - Math.exp(-rate * dt);
 
     const tick = (time: number) => {
-      const dt = state.lastTime < 0 ? 0 : Math.min(1 / 30, time - state.lastTime);
-      state.lastTime = time;
-      const c = control.current;
-      const mascot = state.mascot;
-      const motion = reducedMotion ? 0 : 1;
+      const dt = state.last < 0 ? 0 : Math.min(1 / 30, time - state.last);
+      state.last = time;
 
-      // The mascot runs to the painted end of the real progress (spring, never jumps).
-      const target = state.trackLeft + state.trackWidth * c.progress;
-      if (reducedMotion) {
-        state.x = target;
-        state.vx = 0;
-      } else {
-        const omega = 3.4;
-        state.vx += (omega * omega * (target - state.x) - 2 * omega * state.vx) * dt;
-        state.x += state.vx * dt;
-      }
-      state.painted = Math.max(state.painted, state.x - state.trackLeft);
-      stroke.scale.x = Math.max(0.0001, state.painted);
-
-      // Paint drops: ballistic, shrink as they fall back.
       for (const drop of drops) {
         if (!drop.mesh.visible) continue;
-        drop.life -= dt * 1.1;
-        drop.velocity.y -= 9.8 * unit * dt;
+        drop.life -= dt * 1.25;
+        drop.velocity.y -= 9 * size * dt;
         drop.mesh.position.addScaledVector(drop.velocity, dt);
-        if (drop.mesh.position.y < -thickness) {
-          drop.mesh.position.y = -thickness;
-          drop.velocity.set(0, 0, 0);
-        }
-        if (drop.life < 0.3) drop.mesh.scale.multiplyScalar(Math.pow(0.002, dt));
+        drop.mesh.scale.setScalar(drop.radius * Math.min(1, drop.life * 3));
         drop.mesh.visible = drop.life > 0;
       }
 
-      if (mascot) {
-        if (state.bornAt < 0) state.bornAt = time;
-        const born = clamp01((time - state.bornAt) / 0.7);
-        // Elastic pop-in.
-        const appear =
-          born >= 1 ? 1 : Math.pow(2, -10 * born) * Math.sin((born * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1;
-        if (c.leaving && state.launchAt < 0) state.launchAt = time;
-
-        // Gait: eased between waiting (small, slower hops) and travelling.
-        const distance = Math.abs(target - state.x);
-        state.gait += (clamp01(distance / (unit * 0.25)) - state.gait) * ease(4, dt);
-
-        // Hop cycle; frozen during the celebration.
-        const celebrating = state.celebrateAt >= 0;
-        if (!celebrating) state.phase += dt * HOP_RATE * (0.75 + 0.25 * state.gait) * motion;
-        const hopIndex = Math.floor(state.phase);
-        const t = state.phase - hopIndex;
-
-        // 100% reached: the celebration starts at the next landing.
-        if (c.progress >= 0.999 && distance < unit * 0.05 && state.celebrateHop < 0) state.celebrateHop = hopIndex + 1;
-        if (!celebrating && state.celebrateHop >= 0 && hopIndex >= state.celebrateHop) {
-          state.celebrateAt = time;
-          state.phase = state.celebrateHop;
+      if (mascot && spots.length) {
+        const rig = mascot;
+        rig.root.visible = true;
+        if (!move) move = nextMove(time);
+        // A long frame may end several moves at once: never skip a letter.
+        for (let guard = 0; guard < 4 && time >= move.start + move.duration; guard++) {
+          const end: number = move.start + move.duration;
+          land(move);
+          move = nextMove(time - end > 0.1 ? time : end);
+        }
+        const k = clamp01((time - move.start) / move.duration);
+        const from = spots[move.from];
+        const to = spots[move.to];
+        const x = from.x + (to.x - from.x) * k;
+        let y = from.y + Math.sin(k * Math.PI) * move.height * size;
+        if (move.kind === "drop") y = to.y + (1 - k * k) * size * 2.6;
+        if (move.kind === "hop") {
+          for (let i = move.from + 1; i < move.to; i++) if (x >= spots[i].x) paintUpTo(i);
         }
 
-        // A flip on the hop after each quarter is passed.
-        if (state.flipsDone < FLIP_AT.length && c.progress >= FLIP_AT[state.flipsDone] && state.flipHop < 0) {
-          state.flipHop = hopIndex + 1;
-          state.flipsDone++;
+        // Leaves with the curtain: shoots straight up, arms high.
+        if (shared.leaving && state.launchAt < 0) state.launchAt = time;
+        const flight = state.launchAt < 0 ? 0 : time - state.launchAt;
+        if (flight) y += (flight * 1.2 + flight * flight * 7) * size;
+
+        state.squashVelocity += (-210 * state.squash - 13 * state.squashVelocity) * dt;
+        state.squash = Math.max(-0.28, Math.min(0.34, state.squash + state.squashVelocity * dt));
+        // Crouches just before he takes off, stretches in the air.
+        const jumping = move.kind === "hop" || move.kind === "finale";
+        const stretch = jumping ? Math.sin(k * Math.PI) * 0.07 : 0;
+        const crouch = jumping && k < 0.14 ? Math.sin((k / 0.14) * Math.PI) * 0.16 : 0;
+        const squash = state.squash + crouch - stretch;
+
+        const scale = size / HEIGHT;
+        rig.root.position.set(x, y, 0);
+        rig.root.scale.setScalar(scale);
+        const travelling = move.kind === "hop" ? 1 : 0;
+        const yawGoal = travelling ? 0.55 : Math.sin(time * 2.1) * 0.16;
+        state.yaw += (yawGoal - state.yaw) * ease(12, dt);
+        state.lean += (-0.16 * travelling * (1 - 2 * k) - state.lean) * ease(14, dt);
+        rig.root.rotation.set(0, state.yaw + move.twirl * Math.PI * 2 * easeInOut(k), state.lean, "ZYX");
+        rig.body.rotation.x = move.flips * Math.PI * 2 * easeInOut(clamp01((k - 0.06) / 0.88));
+        rig.body.scale.set(1 + squash * 0.55, 1 - squash, 1 + squash * 0.55);
+        rig.body.position.y = (rig.height / 2) * (1 - squash);
+
+        // Arms fly up in the air, wave or cheer on the ground.
+        const air = move.kind === "drop" || flight ? 1 : Math.sin(k * Math.PI) * clamp01(move.height / 0.4);
+        let left = 0.12 + air * 0.9 + Math.sin(time * 20) * 0.1 * air;
+        let right = 0.12 + air * 0.9 - Math.sin(time * 20) * 0.1 * air;
+        if (move.wave) right = 0.95 + Math.sin(time * 13) * 0.22;
+        if (move.kind === "cheer") {
+          left = 0.95 + Math.sin(time * 16) * 0.18;
+          right = 0.95 - Math.sin(time * 16) * 0.18;
         }
-        const flipping = !celebrating && state.flipHop === hopIndex;
-        if (state.flipHop >= 0 && hopIndex > state.flipHop) state.flipHop = -1;
-
-        const hopSize = HOP_HEIGHT * unit * (0.55 + 0.45 * state.gait) * (flipping ? 1.8 : 1);
-        let height = celebrating ? 0 : Math.sin(t * Math.PI) * hopSize * motion;
-        let flip = flipping ? -Math.PI * 2 * easeInOut(clamp01((t - 0.08) / 0.84)) : 0;
-        let airMax = hopSize;
-
-        // Celebration: a high backflip, then a happy bounce that starts from the ground.
-        if (celebrating) {
-          const k = clamp01((time - state.celebrateAt) / 1.1);
-          if (k < 1) {
-            airMax = HOP_HEIGHT * unit * 2.6;
-            height = Math.sin(k * Math.PI) * airMax * motion;
-            flip = Math.PI * 2 * easeInOut(k) * motion;
-          } else {
-            if (state.landedAt < 0) {
-              state.landedAt = time;
-              state.squashVelocity += 5;
-              splash(state.x, 14, 1.6);
-            }
-            airMax = unit * 0.14;
-            height = Math.abs(Math.sin((time - state.landedAt) * 5)) * airMax * motion;
-          }
-        }
-
-        // Launch with the curtain.
-        let launch = 0;
-        if (state.launchAt >= 0) {
-          const k = time - state.launchAt;
-          launch = k * k * 9 * unit + k * 2 * unit;
-          flip += k * 9 * motion;
-        }
-
-        // Each landing kicks the squash spring and splashes paint.
-        if (hopIndex !== state.lastHop) {
-          state.lastHop = hopIndex;
-          if (motion && !celebrating) {
-            state.squashVelocity += 3.5 + 1.5 * state.gait;
-            splash(state.x, Math.round(3 + 3 * state.gait), flipping ? 1.3 : 1);
-          }
-        }
-        state.squashVelocity += (-170 * state.squash - 11 * state.squashVelocity) * dt;
-        state.squash = Math.max(-0.35, Math.min(0.45, state.squash + state.squashVelocity * dt));
-
-        const air = clamp01(height / Math.max(1e-6, airMax));
-        mascot.root.position.set(state.x, height + launch, 0);
-        mascot.root.scale.setScalar(appear);
-
-        // Turned towards where it heads while travelling, looks around while waiting; leans into the run.
-        const yawGoal = (0.38 * state.gait + 0.12 * Math.sin(time * 1.3) * (1 - state.gait)) * motion;
-        state.yaw += (yawGoal - state.yaw) * ease(5, dt);
-        const leanGoal = THREE.MathUtils.clamp(-state.vx * 0.09, -0.3, 0.3) * motion;
-        state.lean += (leanGoal - state.lean) * ease(8, dt);
-        mascot.root.rotation.set(0, state.yaw, state.lean, "YXZ");
-        mascot.body.rotation.set(flip, 0, 0);
-        mascot.body.scale.set(1 + state.squash * 0.6, 1 - state.squash, 1 + state.squash * 0.6);
-        mascot.body.position.y = (mascot.height / 2) * (1 - state.squash);
-
-        // Arms: flap while airborne, wave both after the celebration (eased, never snap).
-        const flap = Math.sin(time * 14) * 0.25 * air;
-        let left = 0.15 + air * 1.0 + flap;
-        let right = 0.15 + air * 1.0 - flap;
-        if (state.landedAt >= 0) {
-          left = 1.3 + Math.sin(time * 11) * 0.35;
-          right = 1.3 + Math.sin(time * 11 + Math.PI) * 0.35;
-        }
-        const scale = motion ? 1 : 0.2;
-        state.armLeft += (left * scale - state.armLeft) * ease(16, dt);
-        state.armRight += (right * scale - state.armRight) * ease(16, dt);
-        mascot.armLeft.rotation.z = -state.armLeft;
-        mascot.armRight.rotation.z = state.armRight;
+        state.armLeft += (left - state.armLeft) * ease(20, dt);
+        state.armRight += (right - state.armRight) * ease(20, dt);
+        const speed = dt > 0 ? (y - state.lastY) / dt / size : 0;
+        state.lastY = y;
+        state.tuck += ((move.flips ? 0.9 : 0.45) * air - state.tuck) * ease(16, dt);
+        state.cap += (clamp01(-speed * 0.22) - state.cap) * ease(14, dt);
+        rig.setPose({
+          armLeft: state.armLeft,
+          armRight: state.armRight,
+          tuck: state.tuck,
+          stride: travelling * Math.sin(k * Math.PI) * 0.55,
+          cap: state.cap,
+        });
       }
 
       renderer.render(scene, camera);
     };
 
-    resize();
     window.addEventListener("resize", resize);
     gsap.ticker.add(tick);
 
     return () => {
       disposed = true;
+      shared.running = false;
       gsap.ticker.remove(tick);
       window.removeEventListener("resize", resize);
-      if (state.mascot) {
-        scene.remove(state.mascot.root);
-        state.mascot.dispose();
-      }
-      track.geometry.dispose();
-      (track.material as THREE.Material).dispose();
-      stroke.geometry.dispose();
-      (stroke.material as THREE.Material).dispose();
+      mascot?.dispose();
+      void environment.then((texture) => texture.dispose());
       dropGeometry.dispose();
       dropMaterial.dispose();
-      environment.dispose();
-      pmrem.dispose();
       renderer.dispose();
     };
-  }, [reducedMotion]);
+  }, [reducedMotion, wordRef]);
 
-  return <canvas ref={canvasRef} aria-hidden="true" className="absolute inset-0 block h-full w-full" />;
+  return <canvas ref={canvasRef} aria-hidden="true" className="absolute inset-0 z-10 block h-full w-full" />;
 }

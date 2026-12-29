@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from "next";
 import { notFound } from "next/navigation";
 import SmoothScroll from "@/components/SmoothScroll";
+import { getPublicSwatches } from "@/lib/colors";
 import { content, isLocale, LOCALES } from "@/lib/content";
+import { SwatchesProvider } from "@/lib/swatches-context";
 import { fontVariables } from "@/lib/fonts";
 import "../globals.css";
 
@@ -30,11 +32,14 @@ export const viewport: Viewport = {
 export default async function LocaleLayout({ children, params }: LayoutProps<"/[locale]">) {
   const { locale } = await params;
   if (!isLocale(locale)) notFound();
+  const swatches = await getPublicSwatches();
 
   return (
     <html lang={locale} className={fontVariables}>
       <body className="m-0 overflow-x-hidden bg-surface font-body text-ink antialiased">
-        <SmoothScroll>{children}</SmoothScroll>
+        <SwatchesProvider swatches={swatches}>
+          <SmoothScroll>{children}</SmoothScroll>
+        </SwatchesProvider>
       </body>
     </html>
   );

@@ -7,10 +7,12 @@ import Icon from "../ui/Icon";
 import Reveal from "../ui/Reveal";
 import SectionHeader from "../ui/SectionHeader";
 
-type ArticlesProps = { content: SectionsContent["articles"] };
+type ArticleItem = { slug?: string; tag: string; title: string; date: string; image: string };
+type ArticlesProps = { content: SectionsContent["articles"]; items?: ArticleItem[] };
 
 /** 10 — Latest articles: snap carousel with previous / next arrows. */
-export default function Articles({ content }: ArticlesProps) {
+export default function Articles({ content, items }: ArticlesProps) {
+  const list: ArticleItem[] = items?.length ? items : content.items;
   const trackRef = useRef<HTMLUListElement>(null);
 
   const scrollBy = (direction: 1 | -1) => {
@@ -45,9 +47,9 @@ export default function Articles({ content }: ArticlesProps) {
           ref={trackRef}
           className="-mx-[var(--nav-px)] mt-14 flex snap-x snap-mandatory gap-6 overflow-x-auto scroll-px-[var(--nav-px)] px-[var(--nav-px)] pb-4 [scrollbar-width:none] min-[900px]:mt-20"
         >
-          {content.items.map((article) => (
+          {list.map((article) => (
             <li
-              key={article.title}
+              key={article.slug ?? article.title}
               data-reveal
               className="w-[78vw] max-w-[420px] shrink-0 snap-start min-[900px]:w-[calc((100%-72px)/4)] min-[900px]:max-w-none"
             >

@@ -5,7 +5,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import type { ProductCard } from "@/lib/catalog";
+import type { ProductCard } from "@/lib/catalog-types";
 import type { Locale } from "@/lib/content";
 import type { CatalogContent } from "@/lib/content-catalog";
 import { getSiteState } from "@/lib/store";

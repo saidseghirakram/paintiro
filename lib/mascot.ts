@@ -2,241 +2,191 @@
 
 import { useEffect, useRef } from "react";
 import * as THREE from "three";
-import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { MeshoptDecoder } from "three/addons/libs/meshopt_decoder.module.js";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { clone as cloneSkinned } from "three/addons/utils/SkeletonUtils.js";
 
-/** Brand mascot model (the PAINTIRO "P" brush logo as a character). */
-export const MASCOT_URL = "/mascot.glb";
+/** Rogi, the PAINTIRO mascot: red plush, white cap and overalls. Full-quality model (GLB, gzipped). */
+export const MASCOT_URL = "/rogi.bin";
 
-/** Body color painted where the texture is dark; the white "P" stays white. */
-export const MASCOT_COLOR = "#e8372c";
+/** Height of the character in the file, boots to cap button. */
+const MODEL_HEIGHT = 4.03;
 
-/** Width of the mascot body (without arms), in scene units. */
-export const MASCOT_BODY_WIDTH = 0.72;
+/** Arm joint angles, shoulder to hand (positive = up, away from the body). */
+const ARM_REST = [-0.72, -0.3, -0.28, -0.22];
+const ARM_UP = [0.5, 0.28, 0.22, 0.14];
 
-/** In the export, the arms are the parts of the mesh beyond this |x| (body is ±1.05). */
-const SHOULDER_X = 1.08;
-/** Half width of the body in the export. */
-const BODY_HALF_X = 1.05;
-/** Corner radius of the rebuilt body, relative to its width. */
-const BODY_ROUNDING = 0.17;
+export type MascotPose = {
+  /** 0 = arm hanging along the body, 1 = raised. Left / right as seen on screen. */
+  armLeft: number;
+  armRight: number;
+  /** Leg swing in radians: positive = screen-left leg forward, the other one back. */
+  stride?: number;
+  /** Both legs tucked backwards, in radians. */
+  tuck?: number;
+  /** Cap lifted off the head, 0..1. */
+  cap?: number;
+};
 
 export type Mascot = {
-  /** Root: place it at the seat point; its origin is under the body, between the feet. */
+  /** Root: its origin is on the ground, between the boots. */
   root: THREE.Group;
-  /** Inner group for squash & stretch, flips and leaning (pivot at the body center). */
+  /** Inner group for squash & stretch, flips and leaning (pivot at the middle of the body). */
   body: THREE.Group;
-  /** Shoulder pivots: rotation.z > 0 raises the arm (sign is handled per side). */
-  armLeft: THREE.Group;
-  armRight: THREE.Group;
-  /** Height of the body (scene units), to place the pivot. */
+  /** Height in scene units. */
   height: number;
-  meshes: THREE.Mesh[];
+  /** Simple box around the character: raycasting the fur itself would be slow. */
+  hitArea: THREE.Mesh;
+  setPose: (pose: MascotPose) => void;
   dispose: () => void;
 };
 
+export type MascotOptions = {
+  height: number;
+  castShadow?: boolean;
+};
+
 /**
- * Repaints the black & white logo texture: black -> brand color, white stays white,
- * so the mascot looks like the red PAINTIRO logo come to life.
+ * Rogi keeps his own colors in every scene: the film-like tone mapping used for the
+ * buckets washes out the red fur and the grey "P", so his materials use the neutral one.
  */
-function brandTexture(source: THREE.Texture, color: string): THREE.Texture {
-  const image = source.image as HTMLImageElement | ImageBitmap;
-  const width = image.width;
-  const height = image.height;
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const context = canvas.getContext("2d")!;
-  context.drawImage(image as CanvasImageSource, 0, 0);
-  const pixels = context.getImageData(0, 0, width, height);
-  const brand = new THREE.Color(color);
-  const [r, g, b] = [brand.r * 255, brand.g * 255, brand.b * 255];
-  const data = pixels.data;
-  for (let i = 0; i < data.length; i += 4) {
-    const t = (data[i] + data[i + 1] + data[i + 2]) / 765;
-    data[i] = r + (255 - r) * t;
-    data[i + 1] = g + (255 - g) * t;
-    data[i + 2] = b + (255 - b) * t;
-  }
-  context.putImageData(pixels, 0, 0);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.flipY = source.flipY;
-  texture.wrapS = source.wrapS;
-  texture.wrapT = source.wrapT;
-  texture.anisotropy = 8;
-  return texture;
+function plushMaterial(base: THREE.MeshStandardMaterial, fur: boolean): THREE.MeshStandardMaterial {
+  const material = base.clone();
+  // Studio lights are set for the glossy buckets: matte plush and cloth need less.
+  material.color.setScalar(fur ? 0.54 : 0.55);
+  // Hairs are single triangles seen from both sides, lit like the body they grow on.
+  if (fur) material.side = THREE.DoubleSide;
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        "#include <tonemapping_fragment>",
+        "#ifdef TONE_MAPPING\n  gl_FragColor.rgb = NeutralToneMapping( gl_FragColor.rgb );\n#endif",
+      )
+      .replace(
+        "#include <normal_fragment_begin>",
+        THREE.ShaderChunk.normal_fragment_begin.replace("gl_FrontFacing ? 1.0 : - 1.0", "1.0"),
+      );
+  };
+  material.customProgramCacheKey = () => "rogi";
+  return material;
 }
 
-/**
- * Rigs the static mascot export. The arms are cut from the single mesh by triangle
- * and hung on shoulder pivots so they can wave and balance. The exported body is
- * only the top two thirds of the logo block (open, sliced flat at the bottom), so it
- * is rebuilt as the full rounded square of the logo, with the whole "P" on its face.
- */
-function rig(scene: THREE.Object3D, color: string): Mascot {
-  let source: THREE.Mesh | null = null;
-  scene.traverse((child) => {
-    if (!source && (child as THREE.Mesh).isMesh) source = child as THREE.Mesh;
+function build(source: THREE.Object3D, { height, castShadow = false }: MascotOptions): Mascot {
+  const model = cloneSkinned(source);
+  const materials: THREE.Material[] = [];
+  const geometries: THREE.BufferGeometry[] = [];
+  const skeletons = new Set<THREE.Skeleton>();
+
+  model.traverse((child) => {
+    const mesh = child as THREE.SkinnedMesh;
+    if (!mesh.isSkinnedMesh) return;
+    // Smooth low-detail body, only there to cast the shadow: no hair is drawn twice.
+    const caster = mesh.name === "Shadow";
+    mesh.visible = !caster || castShadow;
+    // Own geometry and material, shared buffers: each WebGL context frees only its own copy.
+    const geometry = new THREE.BufferGeometry();
+    for (const [name, attribute] of Object.entries(mesh.geometry.attributes)) geometry.setAttribute(name, attribute);
+    geometry.setIndex(mesh.geometry.getIndex());
+    mesh.geometry = geometry;
+    const base = mesh.material as THREE.MeshStandardMaterial;
+    const fur = mesh.name === "Fur";
+    if (caster) mesh.material = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+    else mesh.material = plushMaterial(base, fur);
+    mesh.castShadow = caster && castShadow;
+    // Always near the camera when shown; skinned bounds would be recomputed for nothing.
+    mesh.frustumCulled = false;
+    geometries.push(geometry);
+    materials.push(mesh.material);
+    skeletons.add(mesh.skeleton);
   });
-  if (!source) throw new Error("mascot: no mesh");
-  const mesh = source as THREE.Mesh;
 
-  // Bake the node scale (non-uniform in the export) into a fresh geometry.
-  const geometry = mesh.geometry.clone();
-  geometry.scale(mesh.scale.x, mesh.scale.y, mesh.scale.z);
-  geometry.computeBoundingBox();
-  const box = geometry.boundingBox!;
-  const position = geometry.getAttribute("position");
-  const index = geometry.getIndex()!;
-  const shoulder = SHOULDER_X * mesh.scale.x;
-  const halfWidth = BODY_HALF_X * mesh.scale.x;
-  const normal = geometry.getAttribute("normal");
-  // Arm rods: axis height and radius in the export (rods span y -0.22..0.28, z ±0.25).
-  const rodY = 0.03 * mesh.scale.y;
-  const rodRadius = 0.3 * mesh.scale.y;
-
-  // Triangles sorted by side: body / left arm / right arm.
-  const parts: number[][] = [[], [], []];
-  for (let i = 0; i < index.count; i += 3) {
-    const a = index.getX(i);
-    const b = index.getX(i + 1);
-    const c = index.getX(i + 2);
-    const x = (position.getX(a) + position.getX(b) + position.getX(c)) / 3;
-    // The rods continue inside the body: keep that part with the arms so they stay attached.
-    const y = (position.getY(a) + position.getY(b) + position.getY(c)) / 3 - rodY;
-    const z = (position.getZ(a) + position.getZ(b) + position.getZ(c)) / 3;
-    const nx = Math.abs(normal.getX(a) + normal.getX(b) + normal.getX(c)) / 3;
-    const rod = Math.abs(x) > halfWidth * 0.45 && Math.hypot(y, z) < rodRadius && nx < 0.7;
-    const side = x < -shoulder || (rod && x < 0) ? 1 : x > shoulder || rod ? 2 : 0;
-    parts[side].push(a, b, c);
-  }
-  const partGeometry = (indices: number[]) => {
-    const part = new THREE.BufferGeometry();
-    for (const [name, attribute] of Object.entries(geometry.attributes)) part.setAttribute(name, attribute);
-    part.setIndex(indices);
-    part.computeBoundingSphere();
-    return part;
+  const bone = (name: string) => {
+    const found = model.getObjectByName(name);
+    if (!found) throw new Error(`mascot: missing bone ${name}`);
+    return found;
   };
-
-  const sourceMaterial = mesh.material as THREE.MeshStandardMaterial;
-  const map = sourceMaterial.map ? brandTexture(sourceMaterial.map, color) : null;
-  // Glossy lacquer, like a fresh coat of paint.
-  const lacquer = { roughness: 0.3, clearcoat: 1, clearcoatRoughness: 0.08, sheen: 0.2 };
-  const material = new THREE.MeshPhysicalMaterial({ map, color: map ? 0xffffff : color, ...lacquer });
-  const plain = new THREE.MeshPhysicalMaterial({ color, ...lacquer });
-
-  // Full body: a square front like the logo, same top and depth as the export.
-  const bodyWidth = halfWidth * 2;
-  const bodyDepth = Math.abs(mesh.scale.z) * 2;
-  const bodyTop = box.max.y;
-  const bodyBottom = bodyTop - bodyWidth;
-  const bodyCenterY = (bodyTop + bodyBottom) / 2;
-
-  // Units: the body width becomes MASCOT_BODY_WIDTH.
-  const unit = MASCOT_BODY_WIDTH / bodyWidth;
-  const bodyHeight = bodyWidth * unit;
-  const armY = rodY;
+  // The character faces the camera, so its right arm is on the left of the screen.
+  const armScreenLeft = [0, 1, 2, 3].map((i) => bone(`Arm_R_${i}`));
+  const armScreenRight = [0, 1, 2, 3].map((i) => bone(`Arm_L_${i}`));
+  const legScreenLeft = bone("Leg_R");
+  const legScreenRight = bone("Leg_L");
+  const cap = bone("Cap");
+  const capY = cap.position.y;
 
   const root = new THREE.Group();
   const body = new THREE.Group();
-  body.position.y = bodyHeight / 2; // pivot at the body center, for flips
+  body.position.y = height / 2;
   root.add(body);
   const scaled = new THREE.Group();
-  scaled.scale.setScalar(unit);
-  scaled.position.y = -bodyCenterY * unit;
+  scaled.scale.setScalar(height / MODEL_HEIGHT);
+  scaled.position.y = -height / 2;
+  scaled.add(model);
   body.add(scaled);
 
-  const meshes: THREE.Mesh[] = [];
-  const make = (indices: number[]) => {
-    const part = new THREE.Mesh(partGeometry(indices), material);
-    part.castShadow = true;
-    meshes.push(part);
-    return part;
-  };
-  const radius = bodyWidth * BODY_ROUNDING;
-  const block = new THREE.Mesh(new RoundedBoxGeometry(bodyWidth, bodyWidth, bodyDepth, 8, radius), plain);
-  block.position.y = bodyCenterY;
-  block.castShadow = true;
-  meshes.push(block);
-  scaled.add(block);
+  const hitArea = new THREE.Mesh(new THREE.BoxGeometry(height * 0.72, height, height * 0.5));
+  hitArea.visible = false;
+  body.add(hitArea);
 
-  // The whole logo on the flat part of the front face.
-  let decalMap: THREE.Texture | null = null;
-  if (map) {
-    decalMap = map.clone();
-    decalMap.flipY = true; // plane UVs, not glTF UVs
-    decalMap.needsUpdate = true;
-    const size = bodyWidth - radius * 1.1;
-    const decal = new THREE.Mesh(
-      new THREE.PlaneGeometry(size, size),
-      new THREE.MeshPhysicalMaterial({
-        map: decalMap,
-        ...lacquer,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2,
-      }),
-    );
-    decal.position.set(0, bodyCenterY, bodyDepth / 2 + 0.002);
-    meshes.push(decal);
-    scaled.add(decal);
-  }
-
-  const arm = (indices: number[], side: -1 | 1) => {
-    const pivot = new THREE.Group();
-    pivot.position.set(side * shoulder, armY, 0);
-    const part = make(indices);
-    part.position.set(-side * shoulder, -armY, 0);
-    pivot.add(part);
-    scaled.add(pivot);
-    return pivot;
+  const setPose = ({ armLeft, armRight, stride = 0, tuck = 0, cap: lift = 0 }: MascotPose) => {
+    for (let i = 0; i < 4; i++) {
+      armScreenLeft[i].rotation.z = -(ARM_REST[i] + (ARM_UP[i] - ARM_REST[i]) * armLeft);
+      armScreenRight[i].rotation.z = ARM_REST[i] + (ARM_UP[i] - ARM_REST[i]) * armRight;
+    }
+    legScreenLeft.rotation.x = tuck - stride;
+    legScreenRight.rotation.x = tuck + stride;
+    cap.position.y = capY + lift * 0.3;
   };
-  const armLeft = arm(parts[1], -1);
-  const armRight = arm(parts[2], 1);
+  setPose({ armLeft: 0, armRight: 0 });
 
   return {
     root,
     body,
-    armLeft,
-    armRight,
-    height: bodyHeight,
-    meshes,
+    height,
+    hitArea,
+    setPose,
     dispose: () => {
-      meshes.forEach((m) => {
-        m.geometry.dispose();
-        if (m.material !== material && m.material !== plain) (m.material as THREE.Material).dispose();
-      });
-      geometry.dispose();
-      material.dispose();
-      plain.dispose();
-      map?.dispose();
-      decalMap?.dispose();
+      geometries.forEach((g) => g.dispose());
+      materials.forEach((m) => m.dispose());
+      skeletons.forEach((s) => s.dispose());
+      hitArea.geometry.dispose();
+      (hitArea.material as THREE.Material).dispose();
     },
   };
 }
 
-/** One download of the model, shared by every rigged copy (loader, hero). */
-let gltfPromise: Promise<THREE.Object3D> | null = null;
+/** Downloads and unpacks the model. */
+async function fetchModel(): Promise<THREE.Object3D> {
+  const response = await fetch(MASCOT_URL);
+  if (!response.ok || !response.body) throw new Error("mascot: not available");
+  const stream = response.body.pipeThrough(new DecompressionStream("gzip"));
+  const data = await new Response(stream).arrayBuffer();
+  const gltf = await new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parseAsync(data, "");
+  return gltf.scene;
+}
 
-/** Loads (once) and returns a fresh rigged mascot painted in `color` (white "P" kept). */
-export function loadMascot(color: string = MASCOT_COLOR): Promise<Mascot> {
-  gltfPromise ??= new GLTFLoader().loadAsync(MASCOT_URL).then((gltf) => gltf.scene);
-  gltfPromise.catch(() => {
-    gltfPromise = null; // allow a retry
-  });
-  return gltfPromise.then((scene) => rig(scene, color));
+/** One download of the model, shared by every copy (loader, hero, admin). */
+let scenePromise: Promise<THREE.Object3D> | null = null;
+
+/** Loads the model (once) and returns a fresh, independent mascot. */
+export function loadMascot(options: MascotOptions): Promise<Mascot> {
+  if (!scenePromise) {
+    scenePromise = fetchModel();
+    scenePromise.catch(() => {
+      scenePromise = null; // allow a retry
+    });
+  }
+  return scenePromise.then((scene) => build(scene, options));
 }
 
 /**
- * Loads and rigs the mascot in the background. Returned through a ref so the
+ * Loads the mascot in the background. Returned through a ref so the
  * 3D scene can pick it up whenever it is ready, without being rebuilt.
  */
-export function useMascot() {
+export function useMascot(height: number) {
   const mascotRef = useRef<Mascot | null>(null);
   useEffect(() => {
     let cancelled = false;
-    loadMascot()
+    loadMascot({ height, castShadow: true })
       .then((mascot) => {
         if (cancelled) {
           mascot.dispose();
@@ -252,6 +202,6 @@ export function useMascot() {
       mascotRef.current?.dispose();
       mascotRef.current = null;
     };
-  }, []);
+  }, [height]);
   return mascotRef;
 }

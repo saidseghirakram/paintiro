@@ -12,7 +12,8 @@ import {
 } from "react";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import { COLOR_FAMILIES, SWATCHES, type ColorFamilyKey } from "@/lib/colors";
+import { COLOR_FAMILIES, type ColorFamilyKey } from "@/lib/colors-data";
+import { useSwatches } from "@/lib/swatches-context";
 import type { Locale } from "@/lib/content";
 import type { SectionsContent } from "@/lib/content-sections";
 import { useReducedMotion } from "@/lib/useReducedMotion";
@@ -26,7 +27,6 @@ type ColorsProps = { content: SectionsContent["colors"]; locale: Locale };
 const START_BG = "#F6F5F2";
 const RED = "#E8372C";
 /** Card shown lifted when the deck opens (PAINTIRO red floods the section). */
-const DEFAULT_INDEX = Math.max(0, SWATCHES.findIndex((s) => s.code === "PT-601"));
 
 function rgb(hex: string): [number, number, number] {
   const n = parseInt(hex.slice(1), 16);
@@ -60,6 +60,8 @@ function fanAngle(i: number, count: number): number {
  * lifts it out of the deck and floods the section with its color.
  */
 export default function Colors({ content, locale }: ColorsProps) {
+  const swatches = useSwatches();
+  const DEFAULT_INDEX = Math.max(0, swatches.findIndex((s) => s.code === "PT-601"));
   const sectionRef = useRef<HTMLElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
   const redRef = useRef<HTMLDivElement>(null);
@@ -83,7 +85,7 @@ export default function Colors({ content, locale }: ColorsProps) {
   const [picked, setPicked] = useState(false);
   const [copied, setCopied] = useState(false);
   const reducedMotion = useReducedMotion();
-  const count = SWATCHES.length;
+  const count = swatches.length;
 
   /** Floods the section with a swatch color, growing a circle from its card. */
   const flood = useCallback(
@@ -92,7 +94,7 @@ export default function Colors({ content, locale }: ColorsProps) {
       const overlay = overlayRef.current;
       const card = cardsRef.current[index];
       if (!section || !overlay || !card) return;
-      const color = SWATCHES[index].hex;
+      const color = swatches[index].hex;
       const s = section.getBoundingClientRect();
       const c = card.getBoundingClientRect();
       const x = c.left + c.width / 2 - s.left;
@@ -119,7 +121,7 @@ export default function Colors({ content, locale }: ColorsProps) {
       // Text color switches while the paint passes under it.
       gsap.delayedCall(0.45, () => setForeground(textOn(color)));
     },
-    [reducedMotion],
+    [reducedMotion, swatches],
   );
 
   const select = useCallback(
@@ -319,7 +321,7 @@ export default function Colors({ content, locale }: ColorsProps) {
   };
 
   const copyCode = async () => {
-    const swatch = SWATCHES[selected];
+    const swatch = swatches[selected];
     try {
       await navigator.clipboard.writeText(`${swatch.code} ${swatch.hex.toUpperCase()}`);
       setCopied(true);
@@ -329,7 +331,7 @@ export default function Colors({ content, locale }: ColorsProps) {
     }
   };
 
-  const swatch = SWATCHES[selected];
+  const swatch = swatches[selected];
   // Before any pick, the visible surface is the scroll flood (red) or the start color.
   const surface = picked ? background : redCovers ? RED : START_BG;
   const ink = picked ? foreground : textOn(surface);
@@ -406,12 +408,12 @@ export default function Colors({ content, locale }: ColorsProps) {
               aria-label={content.families}
               className="-mx-[var(--nav-px)] mt-4 flex gap-2 overflow-x-auto px-[var(--nav-px)] [scrollbar-width:none] min-[900px]:mx-0 min-[900px]:mt-6 min-[900px]:flex-wrap min-[900px]:justify-end min-[900px]:overflow-visible min-[900px]:px-0"
             >
-              {COLOR_FAMILIES.map((family) => (
+              {COLOR_FAMILIES.filter((family) => swatches.some((s) => s.family === family.key)).map((family) => (
                 <button
                   key={family.key}
                   type="button"
                   aria-pressed={activeFamily === family.key}
-                  onClick={() => select(SWATCHES.findIndex((s) => s.family === family.key))}
+                  onClick={() => select(swatches.findIndex((s) => s.family === family.key))}
                   className={`label flex shrink-0 items-center gap-2 border px-3 py-2 text-[10px] transition-opacity duration-300 min-[900px]:text-[10px] ${
                     activeFamily === family.key ? "opacity-100" : "opacity-60 hover:opacity-100"
                   }`}
@@ -441,7 +443,7 @@ export default function Colors({ content, locale }: ColorsProps) {
               onKeyDown={onDeckKey}
               className="relative h-[calc(var(--card-h)*1.04)] w-[calc(var(--card-h)*0.27)] origin-bottom [--card-h:min(38svh,300px)] [transform-style:preserve-3d] min-[900px]:[--card-h:min(54svh,460px)]"
             >
-              {SWATCHES.map((s, i) => (
+              {swatches.map((s, i) => (
                 <div
                   key={s.code}
                   ref={(el) => {

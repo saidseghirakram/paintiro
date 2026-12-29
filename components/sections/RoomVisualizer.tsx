@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import Image from "next/image";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import { SWATCHES } from "@/lib/colors";
+import { SWATCHES, type Swatch } from "@/lib/colors-data";
+import { useSwatches } from "@/lib/swatches-context";
 import type { Locale } from "@/lib/content";
 import type { SectionsContent } from "@/lib/content-sections";
 import { ROOMS, VISUALIZER_CODES, type Room } from "@/lib/rooms";
@@ -16,10 +17,11 @@ gsap.registerPlugin(ScrollTrigger);
 type RoomVisualizerProps = { content: SectionsContent["visualizer"]; locale: Locale };
 type Finish = "matte" | "satin" | "gloss";
 
-const PALETTE = VISUALIZER_CODES.map((code) => SWATCHES.find((s) => s.code === code)).filter(
-  (s): s is (typeof SWATCHES)[number] => Boolean(s),
-);
-const DEFAULT_COLOR = PALETTE.find((s) => s.code === "PT-404") ?? PALETTE[0];
+/** Curated visualizer codes, using the live color when it still exists. */
+function paletteFrom(live: Swatch[]): Swatch[] {
+  return VISUALIZER_CODES.map((code) => live.find((s) => s.code === code) ?? SWATCHES.find((s) => s.code === code))
+    .filter((s): s is Swatch => Boolean(s));
+}
 
 /** CSS that masks a layer to the wall of a room (aligned with the cover-fitted photo). */
 function wallMask(room: Room): CSSProperties {
@@ -48,6 +50,9 @@ const photo = (room: Room): CSSProperties => ({
  * Finish adds a soft (satin) or stronger (gloss) sheen. Drag to compare.
  */
 export default function RoomVisualizer({ content, locale }: RoomVisualizerProps) {
+  const live = useSwatches();
+  const palette = useMemo(() => paletteFrom(live), [live]);
+  const defaultColor = palette.find((s) => s.code === "PT-404") ?? palette[0];
   const sectionRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const afterRef = useRef<HTMLDivElement>(null);
@@ -57,7 +62,7 @@ export default function RoomVisualizer({ content, locale }: RoomVisualizerProps)
   const draggingRef = useRef(false);
 
   const [roomIndex, setRoomIndex] = useState(0);
-  const [color, setColor] = useState(DEFAULT_COLOR);
+  const [color, setColor] = useState(defaultColor);
   const [finish, setFinish] = useState<Finish>("matte");
   const reducedMotion = useReducedMotion();
   const room = ROOMS[roomIndex];
@@ -163,7 +168,7 @@ export default function RoomVisualizer({ content, locale }: RoomVisualizerProps)
       <div>
         <p className="label text-[11px] opacity-80 min-[900px]:text-[11px]">{content.chooseColor}</p>
         <ul className="mt-4 grid grid-cols-8 gap-2.5 min-[1100px]:grid-cols-4 min-[1100px]:gap-3">
-          {PALETTE.map((swatch) => {
+          {palette.map((swatch) => {
             const active = swatch.code === color.code;
             return (
               <li key={swatch.code}>
@@ -254,7 +259,7 @@ export default function RoomVisualizer({ content, locale }: RoomVisualizerProps)
               className="absolute inset-0"
               style={{ ...photo(room), ...wallMask(room), filter: `grayscale(1) brightness(${room.wallBoost}) contrast(0.92)` }}
             />
-            <div ref={tintRef} className="absolute inset-0 mix-blend-multiply" style={{ ...wallMask(room), backgroundColor: DEFAULT_COLOR.hex }} />
+            <div ref={tintRef} className="absolute inset-0 mix-blend-multiply" style={{ ...wallMask(room), backgroundColor: defaultColor.hex }} />
             {finish !== "matte" && (
               <div
                 className="absolute inset-0 mix-blend-soft-light transition-opacity duration-500"

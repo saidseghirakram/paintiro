@@ -17,9 +17,8 @@ import { gsap } from "gsap";
 import { Flip } from "gsap/Flip";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { SplitText } from "gsap/SplitText";
-import type { CategorySlug, ProductCard } from "@/lib/catalog";
-import { isCategorySlug } from "@/lib/catalog";
-import { SWATCHES } from "@/lib/colors";
+import type { CategorySlug, ProductCard } from "@/lib/catalog-types";
+import { useSwatches } from "@/lib/swatches-context";
 import type { Locale } from "@/lib/content";
 import type { CatalogContent } from "@/lib/content-catalog";
 import type { SectionsContent } from "@/lib/content-sections";
@@ -44,7 +43,6 @@ type Status = "loading" | "ready" | "error";
 type View = "list" | "grid";
 
 const pad = (n: number) => String(n).padStart(2, "0");
-const SWATCH_HEX = new Map(SWATCHES.map((s) => [s.code, s.hex]));
 const HERO_GRADIENT =
   "linear-gradient(to top, rgba(232,55,44,0.92) 0%, rgba(232,55,44,0.55) 28%, rgba(232,55,44,0.12) 55%, rgba(232,55,44,0) 70%)";
 
@@ -57,12 +55,14 @@ const isPlainClick = (e: MouseEvent) => e.button === 0 && !e.metaKey && !e.ctrlK
  * so the hero and the list morph instead of reloading the page.
  */
 export default function CategoryView({ locale, initialSlug, solutions, copy }: CategoryViewProps) {
+  const swatches = useSwatches();
+  const swatchHex = useMemo(() => new Map(swatches.map((s) => [s.code, s.hex])), [swatches]);
   const router = useRouter();
   const pathname = usePathname();
   const reducedMotion = useReducedMotion();
 
   const lastSegment = pathname.split("/").filter(Boolean).at(-1) ?? "";
-  const slug: CategorySlug = isCategorySlug(lastSegment) ? lastSegment : initialSlug;
+  const slug: CategorySlug = solutions.some((s) => s.slug === lastSegment) ? (lastSegment as CategorySlug) : initialSlug;
   const index = Math.max(0, solutions.findIndex((s) => s.slug === slug));
   const solution = solutions[index];
 
@@ -112,7 +112,7 @@ export default function CategoryView({ locale, initialSlug, solutions, copy }: C
         ? gsap.to(leaving, { opacity: 0, duration: 0.35, stagger: 0.03, ease: "power2.in" }).then()
         : Promise.resolve();
 
-    const request = fetch(`/api/solutions/${slug}?locale=${locale}`, { signal: controller.signal }).then((res) => {
+    const request = fetch(`/api/solutions/${slug}?locale=${locale}`, { signal: controller.signal, cache: "no-store" }).then((res) => {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json() as Promise<{ products: ProductCard[] }>;
     });
@@ -137,6 +137,31 @@ export default function CategoryView({ locale, initialSlug, solutions, copy }: C
 
     return () => controller.abort();
   }, [slug, locale, attempt, reducedMotion]);
+
+  // Products are edited live in the atelier: when the visitor comes back to this
+  // tab, quietly re-read the list and swap it in only if something changed.
+  useEffect(() => {
+    let controller: AbortController | null = null;
+    const refresh = () => {
+      if (document.visibilityState !== "visible") return;
+      controller?.abort();
+      controller = new AbortController();
+      fetch(`/api/solutions/${slug}?locale=${locale}`, { signal: controller.signal, cache: "no-store" })
+        .then((res) => (res.ok ? (res.json() as Promise<{ products: ProductCard[] }>) : null))
+        .then((data) => {
+          if (!data) return;
+          setProducts((prev) => (JSON.stringify(prev) === JSON.stringify(data.products) ? prev : data.products));
+        })
+        .catch(() => {});
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => {
+      controller?.abort();
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [slug, locale]);
 
   // ------------------------------------------------------------------
   // Hero: photo layers, title characters, scroll parallax.
@@ -635,7 +660,7 @@ export default function CategoryView({ locale, initialSlug, solutions, copy }: C
                             <span
                               key={code}
                               className="size-5 rounded-full border border-white/70 shadow-sm"
-                              style={{ background: SWATCH_HEX.get(code) }}
+                              style={{ background: swatchHex.get(code) }}
                             />
                           ))}
                         </span>

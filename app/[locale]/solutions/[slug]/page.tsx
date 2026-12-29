@@ -5,10 +5,11 @@ import { notFound } from "next/navigation";
 import CategoryView from "@/components/catalog/CategoryView";
 import SubpageHeader from "@/components/catalog/SubpageHeader";
 import Footer from "@/components/Footer";
-import { CATEGORY_SLUGS, isCategorySlug } from "@/lib/catalog";
+import { CATEGORY_SLUGS, type CategorySlug } from "@/lib/catalog";
 import { content, isLocale } from "@/lib/content";
 import { catalogContent } from "@/lib/content-catalog";
 import { sectionsContent } from "@/lib/content-sections";
+import { getPublicSolutions } from "@/lib/solutions";
 
 export function generateStaticParams() {
   return CATEGORY_SLUGS.map((slug) => ({ slug }));
@@ -16,8 +17,8 @@ export function generateStaticParams() {
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/solutions/[slug]">): Promise<Metadata> {
   const { locale, slug } = await params;
-  if (!isLocale(locale) || !isCategorySlug(slug)) return {};
-  const solution = sectionsContent[locale].solutions.items.find((item) => item.slug === slug);
+  if (!isLocale(locale)) return {};
+  const solution = (await getPublicSolutions(locale)).find((item) => item.slug === slug);
   if (!solution) return {};
   return {
     title: `${solution.title} — PAINTIRO`,
@@ -29,7 +30,10 @@ export async function generateMetadata({ params }: PageProps<"/[locale]/solution
 /** /[locale]/solutions/[slug] — every product of one solution (Interior, Exterior...). */
 export default async function SolutionPage({ params }: PageProps<"/[locale]/solutions/[slug]">) {
   const { locale, slug } = await params;
-  if (!isLocale(locale) || !isCategorySlug(slug)) notFound();
+  if (!isLocale(locale)) notFound();
+  // Categories are managed in the atelier: a slug exists if the database has it.
+  const solutions = await getPublicSolutions(locale);
+  if (!solutions.some((item) => item.slug === slug)) notFound();
 
   const t = content[locale];
   const s = sectionsContent[locale];
@@ -51,7 +55,7 @@ export default async function SolutionPage({ params }: PageProps<"/[locale]/solu
         hideBelowFold
       />
       <main>
-        <CategoryView locale={locale} initialSlug={slug} solutions={s.solutions.items} copy={c} />
+        <CategoryView locale={locale} initialSlug={slug as CategorySlug} solutions={solutions} copy={c} />
       </main>
       <Footer
         content={s.footer}

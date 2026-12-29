@@ -4,10 +4,10 @@
  */
 
 /** Height of the hero scroll section, in viewport-height units (1200 = 1200svh). */
-export const SCROLL_LENGTH = 1200;
+export const SCROLL_LENGTH = 900;
 
 /** GSAP ScrollTrigger scrub smoothing in seconds (0 = locked to the scrollbar). */
-export const SCRUB = 0.6;
+export const SCRUB = 0.25;
 
 /** Default canvas fit on desktop / landscape. Mobile portrait always uses "contain". */
 export const DEFAULT_FIT: "cover" | "contain" = "cover";
@@ -25,7 +25,7 @@ export const FRAMES_DIR = "/frames";
 export const LOADER_READY_RATIO = 1;
 
 /** Loader: minimum time on screen, in milliseconds. */
-export const LOADER_MIN_TIME = 1200;
+export const LOADER_MIN_TIME = 900;
 
 /** Frame loader: number of frames loaded first with high priority. */
 export const PRIORITY_FRAMES = 30;

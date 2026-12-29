@@ -1,44 +1,71 @@
 /**
- * PAINTIRO points of sale shown on the Algeria map.
- *
- * ⚠️ EXAMPLE DATA: these entries only demonstrate the map. Replace every entry with
- * the real distributors (name, exact address, phone) before publishing the website.
- *
- * - `wilaya` is the official wilaya number (16 = Alger, 31 = Oran...), see lib/algeria-map.ts.
- * - `phone` is optional; when present a "Call" button appears.
- * - "Directions" opens Google Maps with the name + address.
+ * Distributors — DB-backed async functions (server-only).
+ * Client components must import from "@/lib/distributors-data" instead.
  */
+import "server-only";
+import { cacheLife, cacheTag } from "next/cache";
+import { sql } from "./db";
 
-export type DistributorType = "distributor" | "store" | "showroom";
+// Re-export types/data so server code can use a single import path.
+export type { DistributorType, Distributor } from "./distributors-data";
+export { DISTRIBUTORS } from "./distributors-data";
 
-export type Distributor = {
-  id: string;
-  wilaya: number;
-  name: string;
-  city: string;
-  address: string;
-  phone?: string;
-  type: DistributorType;
-};
+import type { Distributor } from "./distributors-data";
 
-export const DISTRIBUTORS: Distributor[] = [
-  { id: "alg-1", wilaya: 16, name: "PAINTIRO Showroom Alger", city: "Alger", address: "Centre-ville, Alger", type: "showroom" },
-  { id: "alg-2", wilaya: 16, name: "Distributeur agréé PAINTIRO", city: "Bab Ezzouar", address: "Bab Ezzouar, Alger", type: "distributor" },
-  { id: "alg-3", wilaya: 16, name: "Point de vente PAINTIRO", city: "Chéraga", address: "Chéraga, Alger", type: "store" },
-  { id: "bli-1", wilaya: 9, name: "Distributeur agréé PAINTIRO", city: "Blida", address: "Centre-ville, Blida", type: "distributor" },
-  { id: "bou-1", wilaya: 35, name: "Point de vente PAINTIRO", city: "Boumerdès", address: "Centre-ville, Boumerdès", type: "store" },
-  { id: "tiz-1", wilaya: 15, name: "Distributeur agréé PAINTIRO", city: "Tizi Ouzou", address: "Centre-ville, Tizi Ouzou", type: "distributor" },
-  { id: "bej-1", wilaya: 6, name: "Point de vente PAINTIRO", city: "Béjaïa", address: "Centre-ville, Béjaïa", type: "store" },
-  { id: "set-1", wilaya: 19, name: "Distributeur agréé PAINTIRO", city: "Sétif", address: "Centre-ville, Sétif", type: "distributor" },
-  { id: "set-2", wilaya: 19, name: "Point de vente PAINTIRO", city: "El Eulma", address: "El Eulma, Sétif", type: "store" },
-  { id: "con-1", wilaya: 25, name: "PAINTIRO Showroom Constantine", city: "Constantine", address: "Centre-ville, Constantine", type: "showroom" },
-  { id: "ann-1", wilaya: 23, name: "Distributeur agréé PAINTIRO", city: "Annaba", address: "Centre-ville, Annaba", type: "distributor" },
-  { id: "bat-1", wilaya: 5, name: "Point de vente PAINTIRO", city: "Batna", address: "Centre-ville, Batna", type: "store" },
-  { id: "ora-1", wilaya: 31, name: "PAINTIRO Showroom Oran", city: "Oran", address: "Centre-ville, Oran", type: "showroom" },
-  { id: "ora-2", wilaya: 31, name: "Distributeur agréé PAINTIRO", city: "Bir El Djir", address: "Bir El Djir, Oran", type: "distributor" },
-  { id: "tle-1", wilaya: 13, name: "Point de vente PAINTIRO", city: "Tlemcen", address: "Centre-ville, Tlemcen", type: "store" },
-  { id: "chl-1", wilaya: 2, name: "Distributeur agréé PAINTIRO", city: "Chlef", address: "Centre-ville, Chlef", type: "distributor" },
-  { id: "bis-1", wilaya: 7, name: "Point de vente PAINTIRO", city: "Biskra", address: "Centre-ville, Biskra", type: "store" },
-  { id: "gha-1", wilaya: 47, name: "Distributeur agréé PAINTIRO", city: "Ghardaïa", address: "Centre-ville, Ghardaïa", type: "distributor" },
-  { id: "oua-1", wilaya: 30, name: "Point de vente PAINTIRO", city: "Ouargla", address: "Centre-ville, Ouargla", type: "store" },
-];
+/** Fetch all distributors, optionally filtered by wilaya number. */
+export async function getDistributors(wilaya?: number): Promise<Distributor[]> {
+  const rows = wilaya != null
+    ? await sql`
+        SELECT id, wilaya, name, city, address, phone, type, lat, lng
+        FROM distributors
+        WHERE wilaya = ${wilaya}
+        ORDER BY name
+      `
+    : await sql`
+        SELECT id, wilaya, name, city, address, phone, type, lat, lng
+        FROM distributors
+        ORDER BY wilaya, name
+      `;
+
+  return rows.map((r) => ({
+    id:      r.id as string,
+    wilaya:  r.wilaya as number,
+    name:    r.name as string,
+    city:    r.city as string,
+    address: r.address as string,
+    phone:   (r.phone as string) || undefined,
+    type:    r.type as Distributor["type"],
+    lat:     (r.lat as number) || undefined,
+    lng:     (r.lng as number) || undefined,
+  }));
+}
+
+/** Fetch a single distributor by id. */
+export async function getDistributorById(id: string): Promise<Distributor | null> {
+  const rows = await sql`
+    SELECT id, wilaya, name, city, address, phone, type, lat, lng
+    FROM distributors
+    WHERE id = ${id}
+  `;
+  if (!rows.length) return null;
+  const r = rows[0];
+  return {
+    id:      r.id as string,
+    wilaya:  r.wilaya as number,
+    name:    r.name as string,
+    city:    r.city as string,
+    address: r.address as string,
+    phone:   (r.phone as string) || undefined,
+    type:    r.type as Distributor["type"],
+    lat:     (r.lat as number) || undefined,
+    lng:     (r.lng as number) || undefined,
+  };
+}
+
+/** Points of sale for the public map: cached, refreshed by the atelier on every change. */
+export async function getPublicDistributors(): Promise<Distributor[]> {
+  "use cache";
+  cacheTag("distributors");
+  cacheLife("days");
+  return getDistributors();
+}

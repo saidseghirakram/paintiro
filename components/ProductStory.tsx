@@ -114,7 +114,7 @@ export default function ProductStory({ products, ref }: ProductStoryProps) {
         aria-hidden="true"
         className="pointer-events-none invisible absolute inset-x-0 top-[calc(var(--nav-h)+1svh)] z-[1] opacity-0"
       >
-        <p className="overflow-hidden whitespace-nowrap px-[var(--nav-px)] pb-[0.06em] font-heading text-[clamp(44px,13vw,64px)] font-normal leading-[0.95] tracking-[-0.02em] text-ink min-[900px]:text-[clamp(72px,9.2vw,168px)]">
+        <p className="overflow-hidden whitespace-nowrap px-[var(--nav-px)] pb-[0.06em] font-heading text-[clamp(44px,13vw,64px)] font-normal leading-[0.95] tracking-[-0.02em] text-ink min-[900px]:text-[clamp(56px,6.3vw,120px)]">
           {letters.map((letter, i) => (
             <span key={`${shown}-${i}`} data-letter className="inline-block will-change-transform">
               {letter === " " ? " " : letter}

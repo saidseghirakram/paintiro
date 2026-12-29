@@ -256,6 +256,44 @@ html.lenis body {
   }
 }
 
+/* Loader wordmark: Rogi lands on a letter, it dips and fills with red paint. */
+.loader-letter {
+  position: relative;
+  display: inline-block;
+  color: #eceae6;
+}
+.loader-letter-paint {
+  position: absolute;
+  inset: 0;
+  color: var(--red);
+  clip-path: inset(-10% -10% 110% -10%);
+  transition: clip-path 0.34s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+.loader-letter[data-painted] {
+  animation: loader-dip 0.5s cubic-bezier(0.3, 0.7, 0.3, 1);
+}
+.loader-letter[data-painted] .loader-letter-paint {
+  clip-path: inset(-10% -10% -20% -10%);
+}
+@keyframes loader-dip {
+  30% {
+    transform: translateY(6%);
+  }
+  65% {
+    transform: translateY(-2%);
+  }
+}
+
+/* Sections away from the screen stop animating (set by components/OffscreenPause.tsx) */
+[data-offscreen],
+[data-offscreen] *,
+[data-offscreen] *::before,
+[data-offscreen] *::after {
+  animation-play-state: paused !important;
+  /* and give back their graphics layers */
+  will-change: auto !important;
+}
+
 /* Distributor map: soft pulse around pins */
 .map-pulse {
   opacity: 0.25;
@@ -360,7 +398,8 @@ html.lenis body {
   to { transform: translate3d(2%, 1.5%, 0) rotate(1deg); }
 }
 
-@media (prefers-reduced-motion: reduce) {
+/* Phones: moving a blurred full-screen layer is expensive and barely visible there. */
+@media (prefers-reduced-motion: reduce), (max-width: 767px) {
   .gobo { animation: none; }
 }
 

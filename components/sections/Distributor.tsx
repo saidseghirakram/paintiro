@@ -5,14 +5,15 @@ import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { ALGERIA_VIEWBOX, KM_PER_UNIT, WILAYAS, type Wilaya } from "@/lib/algeria-map";
 import type { SectionsContent } from "@/lib/content-sections";
-import { DISTRIBUTORS, type Distributor as DistributorEntry } from "@/lib/distributors";
+import { DISTRIBUTORS as STATIC_DISTRIBUTORS, type Distributor as DistributorEntry } from "@/lib/distributors-data";
+import { regionOf } from "@/app/paintiro/atelier/_lib/regions";
 import { useReducedMotion } from "@/lib/useReducedMotion";
 import Counter from "../ui/Counter";
 import Icon from "../ui/Icon";
 
 gsap.registerPlugin(ScrollTrigger);
 
-type DistributorProps = { content: SectionsContent["distributor"] };
+type DistributorProps = { content: SectionsContent["distributor"]; distributors?: DistributorEntry[] };
 type ViewBox = { x: number; y: number; w: number; h: number };
 
 const FULL: ViewBox = { x: ALGERIA_VIEWBOX[0], y: ALGERIA_VIEWBOX[1], w: ALGERIA_VIEWBOX[2], h: ALGERIA_VIEWBOX[3] };
@@ -39,7 +40,8 @@ function mapsUrl(entry: DistributorEntry): string {
  * wilayas fill, pins drop on wilayas with points of sale. Clicking a wilaya zooms
  * the map on it (animated viewBox) and lists its distributors with directions.
  */
-export default function Distributor({ content }: DistributorProps) {
+export default function Distributor({ content, distributors }: DistributorProps) {
+  const entries = distributors ?? STATIC_DISTRIBUTORS;
   const sectionRef = useRef<HTMLElement>(null);
   const mapRef = useRef<HTMLDivElement>(null);
   const svgRef = useRef<SVGSVGElement>(null);
@@ -53,9 +55,10 @@ export default function Distributor({ content }: DistributorProps) {
 
   const byWilaya = useMemo(() => {
     const map = new Map<number, DistributorEntry[]>();
-    DISTRIBUTORS.forEach((d) => map.set(d.wilaya, [...(map.get(d.wilaya) ?? []), d]));
+    // The map has the 48 historic wilayas; newer ones (49–58) show under their parent region.
+    entries.forEach((d) => { const w = regionOf(d.wilaya); map.set(w, [...(map.get(w) ?? []), d]); });
     return map;
-  }, []);
+  }, [entries]);
   const activeWilayas = useMemo(() => WILAYAS.filter((w) => byWilaya.has(w.code)), [byWilaya]);
   const wilayaByCode = useMemo(() => new Map(WILAYAS.map((w) => [w.code, w])), []);
 
@@ -212,7 +215,7 @@ export default function Distributor({ content }: DistributorProps) {
           <dl data-dist-line className="mt-8 flex gap-10 border-t border-ink/10 pt-6">
             <div>
               <dd>
-                <Counter value={DISTRIBUTORS.length} className="font-heading block text-[56px] leading-none text-red" />
+                <Counter value={entries.length} className="font-heading block text-[56px] leading-none text-red" />
               </dd>
               <dt className="label mt-2 text-[11px] text-muted min-[900px]:text-[11px]">{content.distributors}</dt>
             </div>

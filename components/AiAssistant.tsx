@@ -145,8 +145,8 @@ export default function AiAssistant({ content }: AiAssistantProps) {
           className="flex max-h-[min(640px,calc(100svh-120px))] w-[min(380px,calc(100vw-32px))] flex-col overflow-hidden bg-white shadow-[0_30px_80px_-20px_rgba(20,20,20,0.35)]"
         >
           <div className="flex items-start gap-4 bg-red p-5 text-white">
-            <span className="flex size-11 shrink-0 items-center justify-center rounded-full bg-white text-red">
-              <Icon name="sparkle" size={20} />
+            <span className="flex size-14 shrink-0 items-end justify-center overflow-hidden rounded-full bg-white">
+              <Image src="/mascot/rogi-face.webp" alt="" width={320} height={320} sizes="56px" className="size-full" />
             </span>
             <div className="flex-1">
               <p className="font-heading text-[22px] leading-[1.1]">{content.title}</p>
@@ -244,9 +244,18 @@ export default function AiAssistant({ content }: AiAssistantProps) {
         onClick={() => (open ? setOpen(false) : openPanel())}
         aria-label={open ? content.close : content.open}
         aria-expanded={open}
-        className="flex size-14 items-center justify-center rounded-full bg-red text-white shadow-[0_16px_40px_-12px_rgba(232,55,44,0.7)] transition-transform duration-500 ease-power3-out hover:scale-105 min-[900px]:size-16"
+        className={`relative flex size-14 items-center justify-center rounded-full shadow-[0_16px_40px_-12px_rgba(20,20,20,0.45)] transition-transform duration-500 ease-power3-out hover:scale-105 min-[900px]:size-[72px] ${open ? "bg-red text-white" : "bg-white ring-2 ring-red"}`}
       >
-        {open ? <Icon name="close" size={20} /> : <span className="font-heading text-[22px] leading-none">AI</span>}
+        {open ? (
+          <Icon name="close" size={20} />
+        ) : (
+          <>
+            <Image src="/mascot/rogi-face.webp" alt="" width={320} height={320} sizes="72px" className="size-full rounded-full" />
+            <span aria-hidden="true" className="absolute -bottom-1 rounded-full bg-red px-2 py-1 font-body text-[10px] font-semibold leading-none text-white">
+              AI
+            </span>
+          </>
+        )}
       </button>
     </div>
   );

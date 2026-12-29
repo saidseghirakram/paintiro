@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
 import { gsap } from "gsap";
 import * as THREE from "three";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { loadStudioEnvironment } from "@/lib/studioEnvironment";
 import { LABEL_FRONT_YAW, loadProductModel, PRODUCT_HEIGHT } from "@/lib/useProductModels";
 
 type ProductModelViewerProps = {
@@ -62,12 +62,10 @@ export default function ProductModelViewer({ model, image, alt, reducedMotion }:
     renderer.setClearColor(0x000000, 0);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    renderer.debug.checkShaderErrors = process.env.NODE_ENV !== "production";
+    const environment = loadStudioEnvironment(renderer);
 
     const scene = new THREE.Scene();
-    scene.environment = environment;
     scene.environmentIntensity = 0.85;
     const key = new THREE.DirectionalLight(0xfff4e8, 2.2);
     key.position.set(3.5, 6, 4.5);
@@ -139,7 +137,7 @@ export default function ProductModelViewer({ model, image, alt, reducedMotion }:
     };
     document.addEventListener("visibilitychange", onVisibility);
 
-    loadProductModel(model.url, model.photo).then((loaded) => {
+    Promise.all([loadProductModel(model.url, model.photo), environment]).then(async ([loaded, texture]) => {
       if (!loaded) return;
       if (disposed) {
         loaded.dispose();
@@ -156,7 +154,11 @@ export default function ProductModelViewer({ model, image, alt, reducedMotion }:
       disposeModel = loaded.dispose;
       const footprint = loaded.radius * 2.6;
       shadow.scale.set(footprint, footprint, 1);
+      scene.environment = texture;
       scene.add(pivot);
+      // Compiles in the background: the page stays responsive while the photo is showing.
+      await renderer.compileAsync(scene, camera).catch(() => {});
+      if (disposed) return;
       render();
       setReady(true);
       start();
@@ -173,7 +175,7 @@ export default function ProductModelViewer({ model, image, alt, reducedMotion }:
       shadowTexture.dispose();
       shadow.geometry.dispose();
       (shadow.material as THREE.Material).dispose();
-      environment.dispose();
+      void environment.then((texture) => texture.dispose());
       renderer.dispose();
     };
   }, [model, reducedMotion]);

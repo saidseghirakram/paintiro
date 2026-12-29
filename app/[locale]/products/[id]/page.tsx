@@ -5,19 +5,21 @@ import { notFound } from "next/navigation";
 import ProductDetailView from "@/components/catalog/ProductDetailView";
 import SubpageHeader from "@/components/catalog/SubpageHeader";
 import Footer from "@/components/Footer";
-import { getProductDetail, getRelatedProducts, PRODUCT_IDS } from "@/lib/catalog";
+import { getProductIds, getPublicProductDetail, getPublicRelatedProducts } from "@/lib/catalog";
 import { content, isLocale } from "@/lib/content";
 import { catalogContent } from "@/lib/content-catalog";
 import { sectionsContent } from "@/lib/content-sections";
+import { getPublicSolutions } from "@/lib/solutions";
 
-export function generateStaticParams() {
-  return PRODUCT_IDS.map((id) => ({ id }));
+export async function generateStaticParams() {
+  const ids = await getProductIds();
+  return ids.map((id) => ({ id }));
 }
 
 export async function generateMetadata({ params }: PageProps<"/[locale]/products/[id]">): Promise<Metadata> {
   const { locale, id } = await params;
   if (!isLocale(locale)) return {};
-  const product = await getProductDetail(id, locale);
+  const product = await getPublicProductDetail(id, locale);
   if (!product) return {};
   return {
     title: `${product.name} — PAINTIRO`,
@@ -32,9 +34,9 @@ export default async function ProductPage({ params }: PageProps<"/[locale]/produ
   const { locale, id } = await params;
   if (!isLocale(locale)) notFound();
 
-  const product = await getProductDetail(id, locale);
+  const product = await getPublicProductDetail(id, locale);
   if (!product) notFound();
-  const related = await getRelatedProducts(id, locale);
+  const [related, solutions] = await Promise.all([getPublicRelatedProducts(id, locale), getPublicSolutions(locale)]);
 
   const t = content[locale];
   const s = sectionsContent[locale];
@@ -47,15 +49,15 @@ export default async function ProductPage({ params }: PageProps<"/[locale]/produ
       <SubpageHeader
         locale={locale}
         hasLogo={hasLogo}
-        backHref={`/${locale}/solutions/${backSlug}`}
-        backLabel={s.solutions.items.find((item) => item.slug === backSlug)?.title ?? c.back}
+        backHref={backSlug ? `/${locale}/solutions/${backSlug}` : `/${locale}#solutions`}
+        backLabel={solutions.find((item) => item.slug === backSlug)?.title ?? c.back}
         homeLabel={t.nav.home}
         ctaLabel={c.distributor}
         languageLabel={t.nav.language}
         path={`/products/${id}`}
       />
       <main>
-        <ProductDetailView locale={locale} product={product} related={related} solutions={s.solutions.items} copy={c} />
+        <ProductDetailView locale={locale} product={product} related={related} solutions={solutions} copy={c} />
       </main>
       <Footer
         content={s.footer}

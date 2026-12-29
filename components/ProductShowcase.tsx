@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useSyncExternalStore, type MouseEvent }
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import * as THREE from "three";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import {
   CTA_START,
   FINALE_START,
@@ -18,6 +17,7 @@ import {
 } from "@/lib/chapters";
 import { MAX_DPR_3D, MAX_DPR_3D_MOBILE, SCROLL_LENGTH, SCRUB } from "@/lib/config";
 import type { Content, ProductCopy } from "@/lib/content";
+import { loadStudioEnvironment } from "@/lib/studioEnvironment";
 import { getSiteState, scrollToTarget, setSiteState, useSiteState } from "@/lib/store";
 import { type Mascot, useMascot } from "@/lib/mascot";
 import { LABEL_FRONT_YAW, nextFrame, PRODUCT_HEIGHT, useProductModels } from "@/lib/useProductModels";
@@ -35,6 +35,10 @@ const SNAP_DELAY = 140;
 const SNAP_DURATION = 1.1;
 
 const FRONT_YAW = LABEL_FRONT_YAW;
+/** Height of the mascot standing on the lid (a product is 1.6). */
+const MASCOT_HEIGHT = 0.95;
+/** Height above the lid where his entrance starts (above the top of the screen). */
+const ENTRANCE_HEIGHT = 2.2;
 /** Camera field of view (degrees). */
 const FOV = 26;
 
@@ -119,17 +123,17 @@ export default function ProductShowcase({
   const triggerRef = useRef<ScrollTrigger | null>(null);
 
   const models = useProductModels();
-  const mascotRef = useMascot();
+  const mascotRef = useMascot(MASCOT_HEIGHT);
   const reducedMotion = useReducedMotion();
   const debug = useDebugFlag();
   const lenis = useSiteState((s) => s.lenis);
 
   /**
-   * WebGL context and lighting environment, created once at mount: both are long
-   * blocking calls, done here before the loader mascot starts moving instead of
-   * in the middle of its animation.
+   * WebGL context and lighting environment, created once at mount: a long blocking
+   * call, done here before the loader mascot starts moving instead of in the middle
+   * of its animation.
    */
-  const glRef = useRef<{ renderer: THREE.WebGLRenderer; environment: THREE.Texture } | null>(null);
+  const glRef = useRef<{ renderer: THREE.WebGLRenderer; environment: Promise<THREE.Texture> } | null>(null);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -153,13 +157,13 @@ export default function ProductShowcase({
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFShadowMap;
     renderer.setClearColor(0x000000, 0);
-    const pmrem = new THREE.PMREMGenerator(renderer);
-    const environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    // Reading compile logs forces the browser to wait for the GPU: development only.
+    renderer.debug.checkShaderErrors = process.env.NODE_ENV !== "production";
+    const environment = loadStudioEnvironment(renderer);
     glRef.current = { renderer, environment };
     return () => {
       glRef.current = null;
-      environment.dispose();
+      void environment.then((texture) => texture.dispose());
       renderer.dispose();
     };
   }, []);
@@ -172,7 +176,6 @@ export default function ProductShowcase({
     const { renderer, environment } = gl;
 
     const scene = new THREE.Scene();
-    scene.environment = environment;
     scene.environmentIntensity = 0.85;
 
     const camera = new THREE.PerspectiveCamera(FOV, 1, 0.1, 100);
@@ -181,7 +184,9 @@ export default function ProductShowcase({
     const key = new THREE.DirectionalLight(0xfff4e8, 2.4);
     key.position.set(3.5, 6, 4.5);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    // Phones get a smaller shadow map: same look at their size, a quarter of the work.
+    const shadowSize = window.innerWidth < 768 ? 1024 : 2048;
+    key.shadow.mapSize.set(shadowSize, shadowSize);
     key.shadow.camera.left = -7;
     key.shadow.camera.right = 7;
     key.shadow.camera.top = 7;
@@ -226,7 +231,7 @@ export default function ProductShowcase({
       blob.renderOrder = -1;
       scene.add(model.object, blob);
       // The model is normalized to its own product scale; poses use absolute scales.
-      return { model, blob, opaque: true, baseScale: PRODUCTS[i].scale, radius: model.radius / PRODUCTS[i].scale };
+      return { model, blob, baseScale: PRODUCTS[i].scale, radius: model.radius / PRODUCTS[i].scale };
     });
 
     const tints = PRODUCTS.map((p) => new THREE.Color(p.tint));
@@ -294,7 +299,7 @@ export default function ProductShowcase({
     const applyPose = (index: number, pose: Pose) => {
       const item = items[index];
       if (!item) return;
-      const { object, materials } = item.model;
+      const { object } = item.model;
       const shown = pose.visible > 0.005;
       object.visible = shown;
       item.blob.visible = shown;
@@ -302,18 +307,9 @@ export default function ProductShowcase({
 
       object.position.set(pose.x, pose.y, pose.z);
       object.rotation.set(pose.pitch, pose.yaw, pose.roll, "YXZ");
-      object.scale.setScalar(pose.scale / item.baseScale);
-
-      const opaque = pose.visible > 0.995;
-      if (opaque !== item.opaque) {
-        item.opaque = opaque;
-        materials.forEach((m) => {
-          m.transparent = !opaque;
-          m.depthWrite = opaque || pose.visible > 0.5;
-          m.needsUpdate = true;
-        });
-      }
-      materials.forEach((m) => (m.opacity = pose.visible));
+      // Products grow in instead of fading: transparency needs its own shaders, and the
+      // browser would build them in the middle of the scroll.
+      object.scale.setScalar((pose.scale / item.baseScale) * pose.visible);
 
       // Contact shadow: tighter and darker on the floor, fades as the product lifts.
       const lift = clamp01(pose.y / 0.5);
@@ -328,11 +324,12 @@ export default function ProductShowcase({
     const target = new THREE.Vector3();
     const n = PRODUCTS.length;
 
-    // ---- Mascot: the PAINTIRO "P" riding the products --------------------------
+    // ---- Mascot: Rogi riding the products --------------------------------------
     /** Product the mascot jumps onto for the final lineup (the middle one). */
     const FINALE_SEAT = Math.floor(n / 2);
     const m = {
       rig: null as Mascot | null,
+      joining: false,
       /** Time the mascot pops in (after the loader has left). */
       bornAt: -1,
       /** Squash spring (positive = flattened). */
@@ -343,6 +340,10 @@ export default function ProductShowcase({
       trickAt: -1,
       hover: false,
       wave: 0,
+      /** Legs and cap trail behind the vertical speed. */
+      lastHop: 0,
+      tuck: 0,
+      cap: 0,
       lastTime: 0,
       seat: new THREE.Vector3(),
       seatB: new THREE.Vector3(),
@@ -350,6 +351,7 @@ export default function ProductShowcase({
       upB: new THREE.Vector3(),
       lean: new THREE.Quaternion(),
       look: new THREE.Quaternion(),
+      level: new THREE.Quaternion(),
       euler: new THREE.Euler(),
     };
     const worldUp = new THREE.Vector3(0, 1, 0);
@@ -369,21 +371,17 @@ export default function ProductShowcase({
       return position;
     };
 
-    /** Elastic pop for the entrance. */
-    const elasticOut = (t: number) =>
-      t <= 0 ? 0 : t >= 1 ? 1 : Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * ((2 * Math.PI) / 3)) + 1;
-
     const animateMascot = (time: number, current: number, spin: number, air: number, finale: number, motion: number) => {
       const rig = m.rig;
       if (!rig) return;
       const dt = Math.min(0.05, Math.max(0, time - m.lastTime));
       m.lastTime = time;
 
-      // Entrance: pops out of the lid once the loader has left.
-      if (m.bornAt < 0 && getSiteState().introDone) m.bornAt = time + (reducedMotion ? 0 : 0.6);
-      const appear = m.bornAt < 0 ? 0 : reducedMotion ? 1 : elasticOut(clamp01((time - m.bornAt) / 1.2));
-      rig.root.visible = appear > 0.001;
+      // Entrance: he left upwards with the loader curtain, now he drops onto the lid.
+      if (m.bornAt < 0 && getSiteState().introDone) m.bornAt = time + (reducedMotion ? 0 : 0.1);
+      rig.root.visible = m.bornAt >= 0 && time >= m.bornAt;
       if (!rig.root.visible) return;
+      const fall = reducedMotion ? 1 : clamp01((time - m.bornAt) / 0.55);
 
       // Seat: the lid of the product on show; in the finale it leaps onto the middle product.
       seatOf(current, m.seat, m.up);
@@ -401,7 +399,7 @@ export default function ProductShowcase({
         hop = Math.sin(spin * Math.PI) * 0.42;
         flip = -Math.PI * 2 * smoothstep(0.18, 0.82, spin);
       }
-      hop *= motion;
+      hop = hop * motion + ENTRANCE_HEIGHT * (1 - fall * fall);
       flip *= motion;
 
       // Click trick: a backflip on the spot.
@@ -424,31 +422,36 @@ export default function ProductShowcase({
       const breathe = Math.sin(time * 2.4) * 0.015 * motion;
 
       // Leans with the lid (a bit less, it keeps its balance), looks at the cursor.
-      m.lean.setFromUnitVectors(worldUp, m.up).slerp(new THREE.Quaternion(), 0.35);
+      m.lean.setFromUnitVectors(worldUp, m.up).slerp(m.level, 0.35);
       m.euler.set(state.pointer.y * 0.18 * motion, state.pointer.x * 0.5 * motion, 0, "YXZ");
       m.look.setFromEuler(m.euler);
       rig.root.quaternion.copy(m.lean).multiply(m.look);
       rig.root.position.copy(m.seat).addScaledVector(m.up, hop);
-      rig.root.scale.setScalar(appear);
       rig.body.rotation.set(flip, 0, Math.sin(time * 2.3) * 0.05 * motion * (1 - Math.min(1, hop * 3)));
       rig.body.scale.set(1 + m.squash * 0.6, 1 - m.squash + breathe, 1 + m.squash * 0.6);
       rig.body.position.y = (rig.height / 2) * (1 - m.squash);
 
       // Arms: tightrope balance, up while airborne, a wave when greeted or hovered.
-      const tilt = m.up.x * 2.2;
-      const seesaw = Math.sin(time * 2.3) * 0.16 * motion;
-      const lift = Math.min(1, hop / 0.42) * 1.05;
-      let left = 0.1 + seesaw - tilt + lift;
-      let right = 0.1 - seesaw + tilt + lift;
+      const tilt = m.up.x * 0.7;
+      const seesaw = Math.sin(time * 2.3) * 0.08 * motion;
+      const lift = Math.min(1, hop / 0.42) * 0.95;
+      let left = 0.08 + Math.abs(tilt) * 0.5 + seesaw - tilt * 0.5 + lift;
+      let right = 0.08 + Math.abs(tilt) * 0.5 - seesaw + tilt * 0.5 + lift;
       const greet = (air > 0.35 || m.hover) && hop < 0.02 ? 1 : 0;
       m.wave += (greet - m.wave) * Math.min(1, dt * 6);
-      right = lerp(right, 1.25 + Math.sin(time * 11) * 0.38 * motion, m.wave);
-      // Finale: waves with one arm and points the other down at the CTA.
-      const point = smoothstep(0.85, 1, finale);
-      left = lerp(left, 1.2 + Math.sin(time * 9) * 0.32 * motion, point);
-      right = lerp(right, -0.6, point);
-      rig.armLeft.rotation.z = -left;
-      rig.armRight.rotation.z = right;
+      right = lerp(right, 0.95 + Math.sin(time * 9) * 0.16 * motion, m.wave);
+      // Finale: cheers with both arms over the lineup.
+      const cheer = smoothstep(0.85, 1, finale);
+      left = lerp(left, 0.95 + Math.sin(time * 7) * 0.12 * motion, cheer);
+      right = lerp(right, 0.95 + Math.sin(time * 7 + 1.4) * 0.12 * motion, cheer);
+
+      // Legs tuck on the way up; the cap floats for a moment on the way down.
+      const speed = dt > 0 ? (hop - m.lastHop) / dt : 0;
+      m.lastHop = hop;
+      const settle = 1 - Math.exp(-12 * dt);
+      m.tuck += (Math.min(1, hop / 0.35) * 0.5 - m.tuck) * settle;
+      m.cap += (clamp01(-speed * 0.35) * motion - m.cap) * settle;
+      rig.setPose({ armLeft: left, armRight: right, tuck: m.tuck, stride: m.tuck * 0.5, cap: m.cap });
     };
 
     const render = (time: number, force = false) => {
@@ -459,9 +462,18 @@ export default function ProductShowcase({
         if (!site.revealing && !site.introDone) return;
       }
       // The mascot joins as soon as it is loaded (it never blocks the products).
-      if (!m.rig && mascotRef.current) {
-        m.rig = mascotRef.current;
-        scene.add(m.rig.root);
+      if (!m.rig && !m.joining && mascotRef.current) {
+        const late = mascotRef.current;
+        m.joining = true;
+        // Shaders first, so his arrival never freezes a frame.
+        void renderer
+          .compileAsync(late.root, camera, scene)
+          .catch(() => {})
+          .then(() => {
+            if (cancelled || mascotRef.current !== late) return;
+            m.rig = late;
+            scene.add(late.root);
+          });
       }
       state.time = time;
       const p = state.progress;
@@ -495,8 +507,9 @@ export default function ProductShowcase({
           Math.sin(time * 0.5) * 0.09 * idle +
           state.pointer.x * 0.12 * motion,
         pitch: 0.22 * air + state.pointer.y * 0.04 * motion,
-        roll: -0.42 * air + Math.sin(spin * Math.PI * 2) * 0.05,
-        scale: lerp(scaleA, scaleB, smoothstep(0.3, 0.7, spin)) * lerp(1, 0.9, air) * (1 - spinning * 0.04),
+        // Phones: straighter, so Rogi stays inside the screen and clear of the subtitle.
+        roll: (state.portrait ? -0.24 : -0.42) * air + Math.sin(spin * Math.PI * 2) * 0.05,
+        scale: lerp(scaleA, scaleB, smoothstep(0.3, 0.7, spin)) * lerp(1, state.portrait ? 0.8 : 0.9, air) * (1 - spinning * 0.04),
         visible: 1,
       };
 
@@ -554,7 +567,7 @@ export default function ProductShowcase({
       camera.lookAt(target);
 
       // Product slightly below the middle, under the big title band.
-      const drop = (state.portrait ? 0.07 : 0.06) * (1 - f);
+      const drop = (state.portrait ? 0.07 + 0.05 * air : 0.06) * (1 - f);
       camera.setViewOffset(state.width, state.height, 0, -state.height * drop, state.width, state.height);
 
       renderer.render(scene, camera);
@@ -570,7 +583,38 @@ export default function ProductShowcase({
       }
     };
 
-    const tick = (time: number) => render(time);
+    /**
+     * Adaptive resolution: when the device cannot hold ~45 fps the canvas drops to a
+     * lower pixel ratio (at most twice). Text is HTML, so only the 3D gets softer.
+     */
+    const quality = { scale: 1, last: 0, sum: 0, count: 0, before: 0, settled: false };
+    const adapt = (time: number) => {
+      const frame = time - quality.last;
+      quality.last = time;
+      // Hidden tab, loader or a one-off hitch: not a sign of a slow GPU.
+      if (quality.settled || !state.visible || !getSiteState().introDone || frame <= 0 || frame > 0.12) return;
+      quality.sum += frame;
+      if (++quality.count < 50) return;
+      const average = quality.sum / quality.count;
+      quality.sum = quality.count = 0;
+      if (quality.before && average > quality.before * 0.9) {
+        // Fewer pixels did not help, so pixels are not the limit: keep the sharp image.
+        quality.scale /= 0.78;
+        quality.settled = true;
+        applySize();
+      } else if (average > 1 / 45 && quality.scale > 0.65) {
+        quality.before = average;
+        quality.scale *= 0.78;
+        applySize();
+      } else {
+        quality.before = 0;
+      }
+    };
+
+    const tick = (time: number) => {
+      adapt(time);
+      render(time);
+    };
 
     /**
      * Warm-up while the loader is on screen: lighting environment, GPU texture
@@ -582,6 +626,7 @@ export default function ProductShowcase({
     let cancelled = false;
     const warmUp = async () => {
       try {
+        scene.environment = await environment;
         await nextFrame();
         if (cancelled) return;
 
@@ -616,13 +661,17 @@ export default function ProductShowcase({
     };
     void warmUp();
 
+    const applySize = () => {
+      const cap = state.width < 768 ? MAX_DPR_3D_MOBILE : MAX_DPR_3D;
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap) * quality.scale);
+      renderer.setSize(state.width, state.height, false);
+    };
+
     const resize = () => {
       state.width = stage.clientWidth;
       state.height = stage.clientHeight;
       state.portrait = state.width < 768 && state.height > state.width;
-      const cap = state.width < 768 ? MAX_DPR_3D_MOBILE : MAX_DPR_3D;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, cap));
-      renderer.setSize(state.width, state.height, false);
+      applySize();
       camera.aspect = state.width / Math.max(1, state.height);
       camera.updateProjectionMatrix();
       render(state.time);
@@ -644,7 +693,7 @@ export default function ProductShowcase({
       const rect = renderer.domElement.getBoundingClientRect();
       ndc.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
       raycaster.setFromCamera(ndc, camera);
-      const hover = raycaster.intersectObjects(rig.meshes, false).length > 0;
+      const hover = raycaster.intersectObject(rig.hitArea, false).length > 0;
       if (hover !== m.hover) {
         m.hover = hover;
         document.body.style.cursor = hover ? "pointer" : "";

@@ -3,7 +3,6 @@
 import { useState, type FormEvent } from "react";
 import Image from "next/image";
 import type { SectionsContent } from "@/lib/content-sections";
-import { getProduct } from "@/lib/products";
 import Icon from "../ui/Icon";
 import Reveal from "../ui/Reveal";
 
@@ -18,7 +17,6 @@ const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export default function Newsletter({ content }: NewsletterProps) {
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<"idle" | "invalid" | "success">("idle");
-  const product = getProduct("plafonya");
 
   const onSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -81,12 +79,12 @@ export default function Newsletter({ content }: NewsletterProps) {
         </form>
 
         <Image
-          src={product.image}
+          src="/mascot/rogi-wave.webp"
           alt=""
-          width={product.width}
-          height={product.height}
-          sizes="200px"
-          className="hidden h-[200px] w-auto drop-shadow-[0_24px_30px_rgba(20,20,20,0.18)] min-[900px]:block"
+          width={711}
+          height={900}
+          sizes="240px"
+          className="mx-auto h-[220px] w-auto min-[900px]:mx-0 min-[900px]:h-[300px]"
         />
       </Reveal>
     </section>

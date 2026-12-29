@@ -3,7 +3,8 @@
 import { useEffect, useRef, type MouseEvent, type ReactNode } from "react";
 import { gsap } from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
-import { SWATCHES } from "@/lib/colors";
+import { SWATCHES, type Swatch } from "@/lib/colors-data";
+import { useSwatches } from "@/lib/swatches-context";
 import type { Locale } from "@/lib/content";
 import type { ExperienceContent } from "@/lib/content-experience";
 import { scrollToTarget } from "@/lib/store";
@@ -24,10 +25,9 @@ const PALETTES = [
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
-function swatch(code: string) {
-  const found = SWATCHES.find((s) => s.code === code);
-  if (!found) throw new Error(`Unknown swatch ${code}`);
-  return found;
+/** Live color first (edited in the atelier); the static entry keeps a city intact if a code was removed. */
+function swatch(live: Swatch[], code: string): Swatch {
+  return live.find((s) => s.code === code) ?? SWATCHES.find((s) => s.code === code) ?? SWATCHES[0];
 }
 
 function isDark(hex: string): boolean {
@@ -125,6 +125,7 @@ function Skyline({ index, colors }: { index: number; colors: string[] }): ReactN
  * parallax and the four PAINTIRO shades pop in as the panel arrives.
  */
 export default function ColorCities({ content, locale }: ColorCitiesProps) {
+  const live = useSwatches();
   const sectionRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -205,13 +206,13 @@ export default function ColorCities({ content, locale }: ColorCitiesProps) {
           <p className="mt-6 max-w-[36ch] text-[15px] leading-relaxed text-muted">{content.intro}</p>
           <div className="mt-10 flex gap-1.5" aria-hidden="true">
             {PALETTES.map((palette) => (
-              <span key={palette[0]} className="block h-10 w-10 rounded-full" style={{ background: swatch(palette[0]).hex }} />
+              <span key={palette[0]} className="block h-10 w-10 rounded-full" style={{ background: swatch(live, palette[0]).hex }} />
             ))}
           </div>
         </div>
 
         {content.items.map((item, i) => {
-          const colors = PALETTES[i % PALETTES.length].map((code) => swatch(code));
+          const colors = PALETTES[i % PALETTES.length].map((code) => swatch(live, code));
           const bg = colors[0].hex;
           const dark = isDark(bg);
           const fg = dark ? "#FFFFFF" : "#141414";

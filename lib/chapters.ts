@@ -23,11 +23,11 @@ export type Product = {
 };
 
 export const PRODUCTS: Product[] = [
-  { name: "IROVELLA", start: 0.0, end: 0.1, model: "/3d-products/IROVELLA.glb", photo: "/products/irovella.webp", scale: 1, tint: "#bccbbb" },
-  { name: "PLAFONYA", start: 0.1, end: 0.225, model: "/3d-products/PLAFONYA.glb", photo: "/products/plafonya.webp", scale: 1, tint: "#b9c4ce" },
-  { name: "FIX-ONE", start: 0.225, end: 0.35, model: "/3d-products/FIXONE.glb", photo: "/products/fix-one.webp", scale: 1, tint: "#b5cdd6" },
-  { name: "IROCRYL", start: 0.35, end: 0.475, model: "/3d-products/IROCRYL.glb", photo: "/products/irocryl-4l.webp", scale: 1, tint: "#d6c0b8" },
-  { name: "IROFAÇADE", start: 0.475, end: 1.0, model: "/3d-products/IROFACADE.glb", photo: "/products/irofacade.webp", scale: 1, tint: "#d8cda4" },
+  { name: "IROVELLA", start: 0.0, end: 0.1, model: "/3d-products/web/IROVELLA.glb", photo: "/products/irovella.webp", scale: 1, tint: "#bccbbb" },
+  { name: "PLAFONYA", start: 0.1, end: 0.225, model: "/3d-products/web/PLAFONYA.glb", photo: "/products/plafonya.webp", scale: 1, tint: "#b9c4ce" },
+  { name: "FIX-ONE", start: 0.225, end: 0.35, model: "/3d-products/web/FIXONE.glb", photo: "/products/fix-one.webp", scale: 1, tint: "#b5cdd6" },
+  { name: "IROCRYL", start: 0.35, end: 0.475, model: "/3d-products/web/IROCRYL.glb", photo: "/products/irocryl-4l.webp", scale: 1, tint: "#d6c0b8" },
+  { name: "IROFAÇADE", start: 0.475, end: 1.0, model: "/3d-products/web/IROFACADE.glb", photo: "/products/irofacade.webp", scale: 1, tint: "#d8cda4" },
 ];
 
 /** Hero background outside the product chapters (title and final lineup). */
